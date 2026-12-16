@@ -16,4 +16,5 @@ os.environ["SESSION_DIR"] = os.path.join(_TMP, "sessions").replace("\\", "/")
 os.environ.pop("DEBUG", None)      # app.debug must be False so matches get persisted
 os.environ.pop("TESTING", None)
 os.environ["SECRET_KEY"] = "test-secret-key"
+os.environ["CHATMATCH_RECALC_SECRET"] = "test-recalc-secret"
 os.environ["PYTHONUTF8"] = "1"

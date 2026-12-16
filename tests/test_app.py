@@ -161,8 +161,25 @@ def test_index_renders_form(client):
     assert 'name="topic"' in body
 
 
-def test_recalc_all_topics_endpoint(client):
+def test_recalc_all_topics_requires_secret(client):
     r = client.get("/recalc_all_topics")
+    assert r.status_code == 401
+    assert r.get_json() == {"error": "unauthorized"}
+
+
+def test_recalc_all_topics_rejects_wrong_secret(client):
+    r = client.get(
+        "/recalc_all_topics",
+        headers={"Authorization": "some-other-secret"},
+    )
+    assert r.status_code == 401
+
+
+def test_recalc_all_topics_endpoint(client):
+    r = client.get(
+        "/recalc_all_topics",
+        headers={"Authorization": "test-recalc-secret"},
+    )
     assert r.status_code == 200
     data = r.get_json()
     assert isinstance(data, dict)

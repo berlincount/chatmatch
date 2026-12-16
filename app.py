@@ -28,6 +28,7 @@ from sqlalchemy.orm import DeclarativeBase
 from sqlalchemy.orm import Mapped, mapped_column
 from cachelib.file import FileSystemCache
 from functools import lru_cache
+import hmac
 import os
 import json
 import base64
@@ -469,6 +470,11 @@ def index():
 
 
 def recalc_all_topics():
+    expected = app.config.get("CHATMATCH_RECALC_SECRET", "")
+    provided = request.headers.get("Authorization", "")
+    if not expected or not hmac.compare_digest(provided.encode(), expected.encode()):
+        return jsonify({"error": "unauthorized"}), 401
+
     topics = db.session.execute(
         db.select(Topic).where(Topic.hidden == False).order_by(Topic.id)
     )
@@ -938,6 +944,7 @@ def create_app(test_config=None, debug=False):
         SESSION_CACHELIB=FileSystemCache(
             threshold=500, cache_dir=os.getenv("SESSION_DIR", "sessions")
         ),
+        CHATMATCH_RECALC_SECRET=os.getenv("CHATMATCH_RECALC_SECRET", ""),
         CHATMATCH_NAME=os.getenv("CHATMATCH_NAME", "ChatMatch"),
         CHATMATCH_SHORT_NAME=os.getenv(
             "CHATMATCH_SHORT_NAME", os.getenv("CHATMATCH_NAME", "ChatMatch")

@@ -41,7 +41,7 @@ Practical consequences:
 | `templates/` | Jinja2 + bootstrap-flask. `base.html` (theme, flash, GDPR footer), `index.html` (landing + registration form). `register.html`, `flash.html` are leftover bootstrap-flask demo scaffolds; `admin.html` is a 20-byte theme-list stub; `site.webmanifest` is Jinja-processed |
 | `static/` | Favicons/webmanifest only — no source CSS/JS (bootstrap-flask serves the framework, `BOOTSTRAP_SERVE_LOCAL=True`) |
 | `spec.md` | Authoritative product requirements; changes to matching behavior should be checked against it |
-| `tests/` | pytest suite (8 tests): endpoints, registration flow, and the matching engine, incl. a multi-slot confirmation scenario. See Testing & QA |
+| `tests/` | pytest suite (10 tests): endpoints incl. recalc auth, registration flow, and the matching engine, incl. a multi-slot confirmation scenario. See Testing & QA |
 | `.github/workflows/main.yml` | CI: `test` job (uv sync + pytest) runs first; `build` job (Docker build + push) is gated on `test` passing via `needs` |
 
 ## Development Commands
@@ -61,12 +61,21 @@ gunicorn --bind 0.0.0.0:8080 "app:create_app()"
 docker build -t ghcr.io/berlincount/chatmatch:latest .   # CI does this automatically for push+PR to main
 ```
 
+Re-matching on demand (`/recalc_all_topics` re-matches every topic and mass-emails;
+it's meant to be hit from a cronjob — `CHATMATCH_RECALC_SECRET` **must be set in the
+environment**, otherwise the endpoint always returns 401):
+
+```bash
+curl -H "Authorization: <secret>" http://localhost:8080/recalc_all_topics
+```
+
 No lint or type-check tooling exists. Tests run with pytest (see Testing & QA). No local config files — all configuration is environment variables:
 
 | Var | Default | Notes |
 | --- | --- | --- |
 | `DATABASE_URI` | `sqlite:///dev.sqlite3` | Flask instance dir (`instance/`, gitignored) |
 | `SECRET_KEY` | `"dev"` | set in any non-local deployment |
+| `CHATMATCH_RECALC_SECRET` | `""` | expected `Authorization` header for `/recalc_all_topics`; empty = endpoint always 401 (fail-closed) |
 | `DEBUG` / `TESTING` / `DATABASE_ECHO` | off | **`bool(os.getenv(...))` pitfall**: `"0"`, `"false"`, etc. are truthy — use empty vs set, not false-like strings |
 | `SMTP_SERVER`, `SMTP_PORT` | `localhost` / 465 | plus `SMTP_USERNAME`, `SMTP_PASSWORD` (placeholder defaults) |
 | `SESSION_DIR` | `sessions` | cachelib `FileSystemCache` for Flask-Session |
@@ -87,7 +96,7 @@ No lint or type-check tooling exists. Tests run with pytest (see Testing & QA). 
 ### Known issues to be aware of when editing
 
 1. `except IntegrityError, PendingRollbackError:` (L992, 1004, 1075, 1120) is **valid only on Python ≥3.14** (PEP 758 allows dropped parentheses). `pyproject.toml` claims `>=3.12` but the runtime everywhere is 3.14 — adding such clauses is fine on the pinned runtime, but parenthesized form stays portable if you want it.
-2. `/recalc_all_topics` is an **unauthenticated GET** that re-matches everything and mass-emails; CSRF cannot protect GET. There is no admin auth anywhere (`/admin` only prints the theme list).
+2. `/recalc_all_topics` is a **GET** (CSRF cannot protect GET) that re-matches everything and mass-emails. It's guarded by `CHATMATCH_RECALC_SECRET` compared constant-time against the `Authorization` header — the whole secret *is* the header value (no `Bearer ` scheme), and an unset/empty secret always yields 401 (fail-closed). Intended to be triggered via curl from a cronjob. There is still no admin auth anywhere (`/admin` only prints the theme list).
 3. `base64.b64encode(...)` (bytes) is assigned to `User.magic: Mapped[str]` (L323, L1000).
 
 ## Important Files
@@ -106,7 +115,7 @@ No lint or type-check tooling exists. Tests run with pytest (see Testing & QA). 
 
 ## Testing & QA
 
-There is a **pytest suite in `tests/`** (8 tests, no lint/type tooling): endpoints (`test_index_renders_form`, `test_recalc_all_topics_endpoint`), the registration form flow, and the matching engine (below/at/above `min_users`, overflow past `max_users`, past-slot skip, and `test_multiple_slots_same_pass_confirms_each`, which verifies that every qualifying slot in a single pass is confirmed and its users emailed with that slot's own timeslot). No ruff/mypy config.
+There is a **pytest suite in `tests/`** (10 tests, no lint/type tooling): endpoints (`test_index_renders_form`, `test_recalc_all_topics_requires_secret`, `test_recalc_all_topics_rejects_wrong_secret`, `test_recalc_all_topics_endpoint`), the registration form flow, and the matching engine (below/at/above `min_users`, overflow past `max_users`, past-slot skip, and `test_multiple_slots_same_pass_confirms_each`, which verifies that every qualifying slot in a single pass is confirmed and its users emailed with that slot's own timeslot). No ruff/mypy config.
 
 Run it (from the repo root):
 
@@ -117,4 +126,4 @@ uv run pytest          # pytest is in the [dependency-groups] dev group (pyproje
 
 CI runs it in a `test` job (`uv sync` then `uv run pytest`); the Docker `build` job is gated on `test` via `needs`.
 
-Config notes for the harness (already wired in `tests/conftest.py`): `create_app()` accepts `test_config=None` but **never reads it** — pass overrides via environment instead, e.g. `DATABASE_URI` pointed at a temp dir before importing `app`. Because the seeding block inside `create_app()` re-runs on **every** call (see Bootstrap & first run), a fresh `DATABASE_URI` per test session is the simplest way to get a clean database; if you share one, the `try/except IntegrityError` seed blocks make repeated calls safe but the slot grid is pinned to the hardcoded 2026-12-27…30 schedule, so all seeded slots are past and `recalc_topic()` skips them — create future-dated slots in tests that need a match. Sessions use `SESSION_DIR` (point tests at a tmp dir). Tests patch `send_mail` before `create_app()` and require `DEBUG` unset, because `send_slot_mail` only persists `confirmed=True` in the non-debug branch. The calendar form submits per-cell checkboxes named `slots-<day>-<slot>` (read via `if slotname in formdict`), not a `form.slots` field — POST tests must submit under that key.
+Config notes for the harness (already wired in `tests/conftest.py`): `create_app()` accepts `test_config=None` but **never reads it** — pass overrides via environment instead, e.g. `DATABASE_URI` pointed at a temp dir before importing `app`. Because the seeding block inside `create_app()` re-runs on **every** call (see Bootstrap & first run), a fresh `DATABASE_URI` per test session is the simplest way to get a clean database; if you share one, the `try/except IntegrityError` seed blocks make repeated calls safe but the slot grid is pinned to the hardcoded 2026-12-27…30 schedule, so all seeded slots are past and `recalc_topic()` skips them — create future-dated slots in tests that need a match. Sessions use `SESSION_DIR` (point tests at a tmp dir). Tests patch `send_mail` before `create_app()` and require `DEBUG` unset, because `send_slot_mail` only persists `confirmed=True` in the non-debug branch. `CHATMATCH_RECALC_SECRET` is set to a known value so the recalc-endpoint tests can exercise both the 401 and 200 paths. The calendar form submits per-cell checkboxes named `slots-<day>-<slot>` (read via `if slotname in formdict`), not a `form.slots` field — POST tests must submit under that key.
