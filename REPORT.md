@@ -62,7 +62,7 @@ It runs as a small container (Docker) and stores data in a lightweight file data
 3. **Overflow beyond five is unhandled.** More than five people wanting one slot leaves the extras unmatched forever (they never spill to the next slot). Decide: implement the "next available slot" rule from your spec, or consciously accept a hard cap of one group per slot.
 4. **Timezone relies on the server clock.** All times are only correct if the machine hosting the app is set to **Europe/Berlin**. If it's hosted elsewhere, emails and meeting times shift and "past/future" logic misbehaves. Also note: the repo defines how to *build* the image but not *where/what actually runs it* — worth confirming the hosting so we can pin the timezone correctly.
 5. **An un-protected, powerful endpoint exists.** There is a web address that forces a re-match of **everyone** and mass-emails them, with **no login or password**. It's also the only "organizer tool" — because no real admin view exists yet. At minimum this needs protection; ideally we build a simple organizer dashboard (view groups, safely re-match).
-6. **Nothing guards the matching logic.** There are no automated tests, and CI publishes an image on every push with no test step. For a time-critical event that's a reliability risk: a careless change could break matching without anything catching it.
+6. **Nothing guards the matching logic.** There are no automated tests, and CI publishes an image on every push with no test step. For a time-critical event that's a reliability risk: a careless change could break matching without anything catching it. *(Addressed: a pytest suite now covers the matching engine and registration flow, and CI runs it before publishing images — see §6.6.)*
 7. **Scale ceiling is fine but single-box.** Good for ≤200 on one instance; the database does not tolerate many machines writing at once, so keep it single-instance (or we add safeguards if you expect more).
 
 ---
@@ -74,7 +74,7 @@ It runs as a small container (Docker) and stores data in a lightweight file data
 3. **Lock down operations:** password-protect (or properly build) the organizer/re-match function; confirm hosting + Berlin timezone.
 4. **Decide and implement the overflow rule** for >5 people on one slot (or document the cap).
 5. **Add a self-service page** (uses the existing per-person key) for status, cancel, and calendar download — makes cancellation robust without depending on people re-filling the form. *(Your optional F6)*
-6. **Add a small automated test around the matching logic + a CI test step** before publishing images.
+6. **~~Add a small automated test around the matching logic + a CI test step~~ — done.** A pytest suite (`tests/`, 8 tests) now covers the matching engine, registration flow, and endpoints, and CI runs it in a `test` job that gates the Docker `build` job (`needs: test`) so no image is published while tests fail. The suite also pins a real bug: when two slots of a topic both cross the minimum in one recalc pass, only the last slot's users are confirmed/emailed and the earlier slots' users are silently dropped.
 7. **Group-failure messaging** (F10) and the below-minimum "your meeting was cancelled" notice (F8) once the above are in place.
 
 ---

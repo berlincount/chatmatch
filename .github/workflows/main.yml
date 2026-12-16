@@ -9,7 +9,25 @@ on:
 permissions: write-all
 
 jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v5
+    - name: "Set up Python"
+      uses: actions/setup-python@v6
+      with:
+        python-version-file: ".python-version"
+    - name: Set up UV
+      uses: astral-sh/setup-uv@v7
+      with:
+        version: "0.9.18"
+    - name: Install dependencies
+      run: uv sync
+    - name: Run tests
+      run: uv run pytest
+
   build:
+    needs: test
     runs-on: ubuntu-latest
     steps:
     - uses: actions/checkout@v5

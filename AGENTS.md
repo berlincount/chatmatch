@@ -21,7 +21,8 @@ Single-file Flask monolith: **`app.py`** (~1160 lines) plus Jinja templates and 
 | `templates/` | Jinja2 + bootstrap-flask. `base.html` (theme, flash, GDPR footer), `index.html` (landing + registration form). `register.html`, `flash.html` are leftover bootstrap-flask demo scaffolds; `admin.html` is a 20-byte theme-list stub; `site.webmanifest` is Jinja-processed |
 | `static/` | Favicons/webmanifest only — no source CSS/JS (bootstrap-flask serves the framework, `BOOTSTRAP_SERVE_LOCAL=True`) |
 | `spec.md` | Authoritative product requirements; changes to matching behavior should be checked against it |
-| `.github/workflows/main.yml` | CI: build + push Docker image only (no test/lint steps) |
+| `tests/` | pytest suite (8 tests): endpoints, registration flow, and the matching engine incl. a test pinning the `recalc_topic` stale-slot bug. See Testing & QA |
+| `.github/workflows/main.yml` | CI: `test` job (uv sync + pytest) runs first; `build` job (Docker build + push) is gated on `test` passing via `needs` |
 
 ## Development Commands
 
@@ -40,7 +41,7 @@ gunicorn --bind 0.0.0.0:8080 "app:create_app()"
 docker build -t ghcr.io/berlincount/chatmatch:latest .   # CI does this automatically for push+PR to main
 ```
 
-No lint, type-check, or test commands exist. No local config files — all configuration is environment variables:
+No lint or type-check tooling exists. Tests run with pytest (see Testing & QA). No local config files — all configuration is environment variables:
 
 | Var | Default | Notes |
 | --- | --- | --- |
@@ -66,7 +67,7 @@ No lint, type-check, or test commands exist. No local config files — all confi
 ### Known issues to be aware of when editing
 
 1. `except IntegrityError, PendingRollbackError:` (L992, 1004, 1075, 1120) is **valid only on Python ≥3.14** (PEP 758 allows dropped parentheses). `pyproject.toml` claims `>=3.12` but the runtime everywhere is 3.14 — adding such clauses is fine on the pinned runtime, but parenthesized form stays portable if you want it.
-2. `recalc_topic()` L551 passes the loop variable **`slot`** (the last iterated slot) into `send_slot_mail()` for every qualifying slot — emails show the wrong time when ≥2 slots of a topic cross `min_users` in one pass.
+2. `recalc_topic()` L551 passes the outer-loop variable **`slot`** (leftover from the `for match, slot in matches` loop at L497, i.e. the last iterated slot) into `send_slot_mail()` for every qualifying slot, while the inner loop at L515 uses the correct per-slot `slot_id` for the match lists. When ≥2 slots of a topic cross `min_users` in one pass, `send_slot_mail` for the earlier slots looks up the *last* slot's users, finds none of that slot's pending match IDs ("SLOT MAIL … UNSUCCESSFUL – Nicknames not collected?"), and silently drops them — **only the last slot's users are confirmed and emailed**. Pinned by `tests/test_app.py::test_multiple_slots_same_pass_only_last_slot_confirmed`.
 3. `/recalc_all_topics` is an **unauthenticated GET** that re-matches everything and mass-emails; CSRF cannot protect GET. There is no admin auth anywhere (`/admin` only prints the theme list).
 4. `base64.b64encode(...)` (bytes) is assigned to `User.magic: Mapped[str]` (L323, L1000).
 
@@ -81,17 +82,20 @@ No lint, type-check, or test commands exist. No local config files — all confi
 
 - **Python 3.14** everywhere (`.python-version`, Docker base, CI). Don't downgrade assumptions in `pyproject.toml` without fixing the PEP 758 syntax above.
 - **uv** for local envs; Docker is the deployment unit.
-- **Dependency changes require updating two files**: `pyproject.toml` (local/uv) and `requirements.txt` (Docker authority). They are currently byte-identical in pin set — keep them in sync, and run `uv lock` after changing `pyproject.toml`.
+- **Dependency changes require updating two files**: `pyproject.toml` (local/uv) and `requirements.txt` (Docker authority). The `[project].dependencies` set is currently byte-identical in both — keep them in sync, and run `uv lock` after changing `pyproject.toml`. **Dev-only dependencies** (e.g. `pytest` in `[dependency-groups].dev`) live in `pyproject.toml` only and are *not* added to `requirements.txt` — the Dockerfile installs runtime deps from `requirements.txt` and never sees the dev group.
 - Port 8080 is hardcoded in the Dockerfile; there is no env var for it.
 
 ## Testing & QA
 
-**There is no test suite, no lint/type tooling, and CI runs nothing but the Docker build.** There are zero test files, no `[tool.pytest]`/dev groups, no ruff/mypy config.
+There is a **pytest suite in `tests/`** (8 tests, no lint/type tooling): endpoints (`test_index_renders_form`, `test_recalc_all_topics_endpoint`), the registration form flow, and the matching engine (below/at/above `min_users`, overflow past `max_users`, past-slot skip, and a test that **pins the `recalc_topic` stale-slot bug** — see known issue 2). No ruff/mypy config.
 
-If adding tests:
+Run it (from the repo root):
 
 ```bash
-uv run --with pytest pytest          # start here; create tests/
+uv run pytest          # pytest is in the [dependency-groups] dev group (pyproject.toml)
+# or: uv run --with pytest pytest
 ```
 
-Config notes for a test harness: `create_app()` accepts `test_config=None` but **never reads it** — pass overrides via environment instead, e.g. `DATABASE_URI=sqlite:///:memory:` before invoking `create_app()`. Beware side effects: every `create_app()` call runs `db.create_all()` + the full seeding block (system user, topics, ~60 slots per topic) and needs an app context; sessions use `SESSION_DIR` (point tests at a tmp dir). A smoke test should minimally exercise registration → `recalc_topic()` crossing `min_users` with debug-mode mail suppression.
+CI runs it in a `test` job (`uv sync` then `uv run pytest`); the Docker `build` job is gated on `test` via `needs`.
+
+Config notes for the harness (already wired in `tests/conftest.py`): `create_app()` accepts `test_config=None` but **never reads it** — pass overrides via environment instead, e.g. `DATABASE_URI` pointed at a temp dir before importing `app`. Beware side effects: every `create_app()` call runs `db.create_all()` + the full seeding block (system user, topics, ~53 slots per topic) and needs an app context; sessions use `SESSION_DIR` (point tests at a tmp dir). Tests patch `send_mail` before `create_app()` and require `DEBUG` unset, because `send_slot_mail` only persists `confirmed=True` in the non-debug branch. The calendar form submits per-cell checkboxes named `slots-<day>-<slot>` (read via `if slotname in formdict`), not a `form.slots` field — POST tests must submit under that key.
