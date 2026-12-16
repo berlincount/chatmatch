@@ -1079,7 +1079,7 @@ def create_app(test_config=None, debug=False):
             db.session.rollback()
             pass
 
-        # default slots (hardcoded for 39C3)
+        # default slots (hardcoded for 40C3)
         maxtopic = db.session.query(func.max(Topic.id)).all()[0][0]
         for topic in range(1, maxtopic + 1):
             try:
@@ -1099,7 +1099,7 @@ def create_app(test_config=None, debug=False):
                         slot = Slot()
                         slot.topic = topic
                         slot.start_time = int(
-                            datetime.datetime(2025, 12, day, time, 0, 0).timestamp()
+                            datetime.datetime(2026, 12, day, time, 0, 0).timestamp()
                         )
                         slot.duration = 1800
                         slot.creator = user.id
@@ -1112,7 +1112,7 @@ def create_app(test_config=None, debug=False):
                             slot.topic = topic
                             slot.start_time = int(
                                 datetime.datetime(
-                                    2025, 12, day, time, 30, 0
+                                    2026, 12, day, time, 30, 0
                                 ).timestamp()
                             )
                             slot.duration = 1800
@@ -1124,9 +1124,9 @@ def create_app(test_config=None, debug=False):
                 db.session.rollback()
                 pass
 
-        #    - Day 1 (27.12.2025): Slots 1:00pm–7:30pm, selectable every 30 minutes
+        #    - Day 1 (27.12.2026): Slots 1:00pm–7:30pm, selectable every 30 minutes
         #    - Days 2/3 (28./29.12.): 11:00am–7:00pm, every 30 minutes
-        #    - Day 4 (30.12.2025): 11:00am–3:00pm, every 30 minutes
+        #    - Day 4 (30.12.2026): 11:00am–3:00pm, every 30 minutes
         # for i in range(20):
         #     url = 'mailto:x@t.me'
         #     if i % 7 == 0:
