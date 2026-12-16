@@ -516,8 +516,11 @@ def recalc_topic(topic_id):
 
         now = int(datetime.datetime.now().timestamp())
 
-        # collect matches by slot
+        # collect matches by slot (and remember each slot row, so the confirm
+        # pass below can pass the *correct* slot to send_slot_mail — previously
+        # the outer-loop `slot` was stale and always the last slot)
         matchslots = dict()
+        slot_rows = dict()
         slot_id = None
         for match, slot in matches:
             # skip slots already past/started
@@ -526,6 +529,7 @@ def recalc_topic(topic_id):
 
             if slot_id != slot.id:
                 matchslots[slot.id] = []
+                slot_rows[slot.id] = slot
                 slot_id = slot.id
             if not match.cancel_time:
                 matchslots[slot.id].append(match)
@@ -548,7 +552,7 @@ def recalc_topic(topic_id):
                             )
                             confirm_pending.append(match.id)
 
-                send_slot_mail(slot, topic, confirm_previous, confirm_pending)
+                send_slot_mail(slot_rows[slot_id], topic, confirm_previous, confirm_pending)
 
     return True
 

@@ -288,45 +288,44 @@ def test_past_slot_is_skipped(app_ctx):
     assert all(not r.confirmed for r in rows)
 
 
-def test_multiple_slots_same_pass_only_last_slot_confirmed(app_ctx, email_capturer):
-    # Documents a real bug in recalc_topic (app.py): the outer loop
-    #   for match, slot in matches:   (L497)
-    # leaves `slot` bound to the *last* slot (by order_by slot/start_time), but
-    # the inner loop
-    #   for slot_id in matchslots:    (L515)
-    # uses the correct per-slot `slot_id` for the confirm_pending lists while
-    # passing that stale `slot` object to send_slot_mail. So when two slots for
-    # the same topic both cross min_users in one pass, the earlier slot is
-    # processed against the *last* slot's users, finds none of its own pending
-    # match IDs among them ("SLOT MAIL ... UNSUCCESSFUL - Nicknames not
-    # collected?"), and its users are silently dropped. Only the last slot's
-    # users are confirmed and emailed (one personalized email per user, each
-    # listing the last slot's timeslot). We pin this behavior so a fix is a
-    # deliberate, visible change.
-    topic = _new_topic("MultiSlotBug")
+def test_multiple_slots_same_pass_confirms_each(app_ctx, email_capturer):
+    # Regression test for a recalc_topic (app.py) bug that is now fixed. The
+    # old code passed the outer-loop `slot` (leftover from `for match, slot in
+    # matches`, i.e. always the *last* slot) into send_slot_mail for every
+    # qualifying slot. So when two slots for the same topic both crossed
+    # min_users in one pass, the earlier slot was processed against the last
+    # slot's users, found none of its own pending match IDs ("SLOT MAIL ...
+    # UNSUCCESSFUL - Nicknames not collected?"), and its users were silently
+    # dropped — only the last slot's users were confirmed/emailed.
+    # The fix captures a per-slot-id slot row in the collection loop and passes
+    # the correct row in, so EVERY qualifying slot is confirmed and its users
+    # are each emailed with *their own* slot's timeslot.
+    topic = _new_topic("MultiSlotFix")
     email_capturer.clear()
     s1, _ = _scenario(topic.id, n_users=3, day_offset=1)  # earlier slot
-    s2, _ = _scenario(topic.id, n_users=3, day_offset=2)  # last slot
+    s2, _ = _scenario(topic.id, n_users=3, day_offset=2)  # later slot
 
     ok = cm.recalc_topic(topic.id)
     cm.db.session.commit()
     assert ok is True
 
-    # The earlier slot crossed min_users but its users were NOT confirmed (bug).
-    assert all(not r.confirmed for r in _match_rows(s1.id)), \
-        "expected the earlier slot's users to be unconfirmed under the buggy behavior"
-    # The last slot's users WERE confirmed ...
-    assert all(r.confirmed for r in _match_rows(s2.id))
+    # Both slots crossed min_users and BOTH of their users are now confirmed.
+    assert all(r.confirmed for r in _match_rows(s1.id)), \
+        "earlier slot's users must be confirmed (was dropped before the fix)"
+    assert all(r.confirmed for r in _match_rows(s2.id)), \
+        "later slot's users must be confirmed"
 
-    # ...and emailed: one personalized email per last-slot user (3), each
-    # carrying the last slot's timeslot; the earlier slot's time never appears.
+    # Each user got exactly one email: 3 for s1, 3 for s2, each listing that
+    # slot's own timeslot — and never the other slot's time.
     s1_time = datetime.datetime.fromtimestamp(s1.start_time).strftime("%d.%m.%Y %H:%M")
     s2_time = datetime.datetime.fromtimestamp(s2.start_time).strftime("%d.%m.%Y %H:%M")
-    slot_lines = [
-        line for _, msg in email_capturer
-        for line in msg.splitlines() if line.startswith("Timeslot: ")
-    ]
-    assert len(slot_lines) == 3, f"expected one email per last-slot user (3), got {len(slot_lines)}"
-    for line in slot_lines:
-        assert s2_time in line, f"expected last slot's time in {line!r}"
-        assert s1_time not in line, f"earlier slot's time leaked into {line!r}"
+    assert s1_time != s2_time, "slots must have distinct times for this test to be meaningful"
+
+    s1_mails = [msg for _, msg in email_capturer if s1_time in msg]
+    s2_mails = [msg for _, msg in email_capturer if s2_time in msg]
+    assert len(s1_mails) == 3, f"expected 3 emails at s1's time, got {len(s1_mails)}"
+    assert len(s2_mails) == 3, f"expected 3 emails at s2's time, got {len(s2_mails)}"
+    for msg in s1_mails:
+        assert s2_time not in msg, "earlier slot's email leaked the later slot's time"
+    for msg in s2_mails:
+        assert s1_time not in msg, "later slot's email leaked the earlier slot's time"
