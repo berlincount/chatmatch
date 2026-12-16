@@ -21,7 +21,7 @@ Single-file Flask monolith: **`app.py`** (~1160 lines) plus Jinja templates and 
 | `templates/` | Jinja2 + bootstrap-flask. `base.html` (theme, flash, GDPR footer), `index.html` (landing + registration form). `register.html`, `flash.html` are leftover bootstrap-flask demo scaffolds; `admin.html` is a 20-byte theme-list stub; `site.webmanifest` is Jinja-processed |
 | `static/` | Favicons/webmanifest only — no source CSS/JS (bootstrap-flask serves the framework, `BOOTSTRAP_SERVE_LOCAL=True`) |
 | `spec.md` | Authoritative product requirements; changes to matching behavior should be checked against it |
-| `tests/` | pytest suite (8 tests): endpoints, registration flow, and the matching engine incl. a test pinning the `recalc_topic` stale-slot bug. See Testing & QA |
+| `tests/` | pytest suite (8 tests): endpoints, registration flow, and the matching engine, incl. a multi-slot confirmation scenario. See Testing & QA |
 | `.github/workflows/main.yml` | CI: `test` job (uv sync + pytest) runs first; `build` job (Docker build + push) is gated on `test` passing via `needs` |
 
 ## Development Commands
@@ -67,9 +67,8 @@ No lint or type-check tooling exists. Tests run with pytest (see Testing & QA). 
 ### Known issues to be aware of when editing
 
 1. `except IntegrityError, PendingRollbackError:` (L992, 1004, 1075, 1120) is **valid only on Python ≥3.14** (PEP 758 allows dropped parentheses). `pyproject.toml` claims `>=3.12` but the runtime everywhere is 3.14 — adding such clauses is fine on the pinned runtime, but parenthesized form stays portable if you want it.
-2. **Fixed:** `recalc_topic()` previously passed the outer-loop variable **`slot`** (leftover from the `for match, slot in matches` loop, i.e. always the last iterated slot) into `send_slot_mail()` for every qualifying slot. When ≥2 slots of a topic crossed `min_users` in one pass, the earlier slots were processed against the *last* slot's users and their pending matches were silently dropped — only the last slot's users were confirmed/emailed. The fix builds a `slot_rows` id→slot map in the collection loop and passes `slot_rows[slot_id]`. Regression-tested by `tests/test_app.py::test_multiple_slots_same_pass_confirms_each`.
-3. `/recalc_all_topics` is an **unauthenticated GET** that re-matches everything and mass-emails; CSRF cannot protect GET. There is no admin auth anywhere (`/admin` only prints the theme list).
-4. `base64.b64encode(...)` (bytes) is assigned to `User.magic: Mapped[str]` (L323, L1000).
+2. `/recalc_all_topics` is an **unauthenticated GET** that re-matches everything and mass-emails; CSRF cannot protect GET. There is no admin auth anywhere (`/admin` only prints the theme list).
+3. `base64.b64encode(...)` (bytes) is assigned to `User.magic: Mapped[str]` (L323, L1000).
 
 ## Important Files
 
@@ -87,7 +86,7 @@ No lint or type-check tooling exists. Tests run with pytest (see Testing & QA). 
 
 ## Testing & QA
 
-There is a **pytest suite in `tests/`** (8 tests, no lint/type tooling): endpoints (`test_index_renders_form`, `test_recalc_all_topics_endpoint`), the registration form flow, and the matching engine (below/at/above `min_users`, overflow past `max_users`, past-slot skip, and a test that **pins the `recalc_topic` stale-slot bug** — see known issue 2). No ruff/mypy config.
+There is a **pytest suite in `tests/`** (8 tests, no lint/type tooling): endpoints (`test_index_renders_form`, `test_recalc_all_topics_endpoint`), the registration form flow, and the matching engine (below/at/above `min_users`, overflow past `max_users`, past-slot skip, and `test_multiple_slots_same_pass_confirms_each`, which verifies that every qualifying slot in a single pass is confirmed and its users emailed with that slot's own timeslot). No ruff/mypy config.
 
 Run it (from the repo root):
 

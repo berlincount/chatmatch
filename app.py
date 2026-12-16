@@ -516,9 +516,8 @@ def recalc_topic(topic_id):
 
         now = int(datetime.datetime.now().timestamp())
 
-        # collect matches by slot (and remember each slot row, so the confirm
-        # pass below can pass the *correct* slot to send_slot_mail — previously
-        # the outer-loop `slot` was stale and always the last slot)
+        # collect matches by slot, remembering each slot row so the confirm
+        # pass below can pass the matching slot to send_slot_mail
         matchslots = dict()
         slot_rows = dict()
         slot_id = None

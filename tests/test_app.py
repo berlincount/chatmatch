@@ -289,17 +289,12 @@ def test_past_slot_is_skipped(app_ctx):
 
 
 def test_multiple_slots_same_pass_confirms_each(app_ctx, email_capturer):
-    # Regression test for a recalc_topic (app.py) bug that is now fixed. The
-    # old code passed the outer-loop `slot` (leftover from `for match, slot in
-    # matches`, i.e. always the *last* slot) into send_slot_mail for every
-    # qualifying slot. So when two slots for the same topic both crossed
-    # min_users in one pass, the earlier slot was processed against the last
-    # slot's users, found none of its own pending match IDs ("SLOT MAIL ...
-    # UNSUCCESSFUL - Nicknames not collected?"), and its users were silently
-    # dropped — only the last slot's users were confirmed/emailed.
-    # The fix captures a per-slot-id slot row in the collection loop and passes
-    # the correct row in, so EVERY qualifying slot is confirmed and its users
-    # are each emailed with *their own* slot's timeslot.
+    # When two slots for the same topic both cross min_users in a single
+    # recalc pass, EVERY qualifying slot must be confirmed and each of its
+    # users must be emailed with *their own* slot's timeslot — not the other
+    # slot's. (This used to be broken: the earlier slots were processed
+    # against the last slot's users and their pending matches were silently
+    # dropped. Kept here as a regression guard.)
     topic = _new_topic("MultiSlotFix")
     email_capturer.clear()
     s1, _ = _scenario(topic.id, n_users=3, day_offset=1)  # earlier slot
