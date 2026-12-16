@@ -12,3 +12,9 @@ dependencies = [
     "flask-wtf>=1.2.2",
     "gunicorn>=23.0.0",
 ]
+
+[dependency-groups]
+# Dev-only; not part of the runtime set that requirements.txt / the Dockerfile install.
+dev = [
+    "pytest>=8.0.0",
+]

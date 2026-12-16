@@ -1,0 +1,343 @@
+# Tests for chatmatch.
+#
+# Run from the repo root:
+#     uv run --with pytest pytest
+#
+# The app is configured entirely through environment variables (see
+# app.create_app). We point the database and session cache at temporary
+# locations and import the app module *after* those variables are set, so the
+# single create_app() call we make seeds a clean, isolated database.
+
+import base64
+import datetime
+import os
+from itertools import count
+
+import pytest
+
+# Environment is set up by tests/conftest.py before this module is imported.
+import app as cm  # noqa: E402
+
+# Monotonically increasing counter so every scenario slot lands on a distinct
+# day. Slots are unique by (topic, start_time), and several tests target the
+# same topic — without this they'd collide on start_time within the same second.
+_SCENARIO_DAY = count()
+
+# Globally-unique sequence for scenario users. user_table.nickname is a global
+# UNIQUE, so two scenarios that happen to compute the same slot start_time in
+# the same second must not reuse a nickname — this counter guarantees that.
+_USER_SEQ = count()
+
+
+@pytest.fixture(scope="session")
+def email_capturer():
+    """Replace app.send_mail with a recorder. Patch before app creation so
+    the one create_app() call below never tries to open a real SMTP socket."""
+    sent = []
+
+    def _capture(recipient, message):
+        sent.append((recipient, message))
+
+    cm.send_mail = _capture
+    yield sent
+
+
+@pytest.fixture(scope="session")
+def app(email_capturer):
+    # One app (and one database) for the whole module. create_app() runs the
+    # full seeding block: a system user, 7 topics, and slots for every topic.
+    app = cm.create_app()
+    app.config["WTF_CSRF_ENABLED"] = False
+    yield app
+
+
+@pytest.fixture(scope="session")
+def client(app):
+    return app.test_client()
+
+
+@pytest.fixture
+def app_ctx(app):
+    """Yield inside an application context for direct database access."""
+    with app.app_context():
+        yield
+
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+def _get_topic(name):
+    return cm.db.session.execute(
+        cm.db.select(cm.Topic).where(cm.Topic.topic == name)
+    ).scalars().first()
+
+
+def _new_topic(name, min_users=3, max_users=5):
+    """A dedicated topic (min/max copied from the app's default) so a test is
+    isolated from rows left behind by other tests."""
+    topic = cm.Topic()
+    topic.topic = name
+    topic.description = "test"
+    topic.hidden = False
+    topic.min_users = min_users
+    topic.max_users = max_users
+    topic.creator = _system_user().id
+    topic.create_time = int(datetime.datetime.now().timestamp())
+    cm.db.session.add(topic)
+    cm.db.session.commit()
+    return topic
+
+
+def _system_user():
+    return cm.db.session.execute(
+        cm.db.select(cm.User).where(cm.User.nickname == "system")
+    ).scalars().first()
+
+
+def _slot_name_for(slot):
+    slotstart = datetime.datetime.fromtimestamp(slot.start_time)
+    slotend = slotstart + datetime.timedelta(seconds=slot.duration)
+    return "slots-%s-%s" % (
+        slotstart.strftime("%Y%m%d-%H:%M"),
+        slotend.strftime("%H:%M"),
+    )
+
+
+def _scenario(topic_id, future=True, n_users=3, day_offset=None):
+    """Build a slot on a topic, add n_users users, and link each with a
+    pending Match. Returns (slot, [match rows]) — the match rows give each
+    user's id/email for assertions that don't want to re-query by nickname."""
+    now = int(datetime.datetime.now().timestamp())
+    if day_offset is None:
+        day_offset = next(_SCENARIO_DAY)  # unique day per scenario
+    start = now + day_offset * 86400 if future else now - 3600
+
+    slot = cm.Slot()
+    slot.topic = topic_id
+    slot.start_time = start
+    slot.duration = 1800
+    slot.creator = _system_user().id
+    slot.create_time = now
+    cm.db.session.add(slot)
+    cm.db.session.commit()
+
+    matches = []
+    for i in range(n_users):
+        n = next(_USER_SEQ)
+        u = cm.User()
+        u.nickname = f"t{n}-{i}"
+        u.email = f"t{n}-{i}@example.com"
+        u.magic = base64.b64encode(os.urandom(16))
+        u.create_time = now
+        cm.db.session.add(u)
+        cm.db.session.commit()
+        m = cm.Match()
+        m.slot = slot.id
+        m.user = u.id
+        m.create_time = now + i  # preserves FCFS order
+        m.confirmed = False
+        m.cancel_time = None
+        cm.db.session.add(m)
+        matches.append(m)
+    cm.db.session.commit()
+    return slot, matches
+
+
+def _match_rows(slot_id):
+    return cm.db.session.execute(
+        cm.db.select(cm.Match).where(cm.Match.slot == slot_id)
+    ).scalars().all()
+
+
+# ---------------------------------------------------------------------------
+# Endpoints
+# ---------------------------------------------------------------------------
+def test_index_renders_form(client):
+    r = client.get("/")
+    assert r.status_code == 200
+    body = r.data.decode("utf-8")
+    assert 'name="nickname"' in body
+    assert 'name="email"' in body
+    assert 'name="topic"' in body
+
+
+def test_recalc_all_topics_requires_secret(client):
+    r = client.get("/recalc_all_topics")
+    assert r.status_code == 401
+    assert r.get_json() == {"error": "unauthorized"}
+
+
+def test_recalc_all_topics_rejects_wrong_secret(client):
+    r = client.get(
+        "/recalc_all_topics",
+        headers={"Authorization": "some-other-secret"},
+    )
+    assert r.status_code == 401
+
+
+def test_recalc_all_topics_endpoint(client):
+    r = client.get(
+        "/recalc_all_topics",
+        headers={"Authorization": "test-recalc-secret"},
+    )
+    assert r.status_code == 200
+    data = r.get_json()
+    assert isinstance(data, dict)
+    assert len(data) >= 6  # one entry per non-hidden topic
+
+
+# ---------------------------------------------------------------------------
+# Registration flow (form -> user + match row)
+# ---------------------------------------------------------------------------
+def test_registration_creates_user_and_match(client, app_ctx):
+    # The form's `slots` field validates its choices against fetch_slots(1)
+    # (the hidden Default topic — app.py FIXME L301-302), and past slots render
+    # as *disabled*. So the time must (a) exist under topic 1 and be in the
+    # future, and (b) also exist under the selected topic, where the Match row
+    # is created. We add a future slot at the same time to both.
+    topic = _get_topic("Jealousy")
+    now = int(datetime.datetime.now().timestamp())
+    start = now + 3600
+    sysuser = _system_user()
+
+    for topic_id in (1, topic.id):
+        slot = cm.Slot()
+        slot.topic = topic_id
+        slot.start_time = start
+        slot.duration = 1800
+        slot.creator = sysuser.id
+        slot.create_time = now
+        cm.db.session.add(slot)
+    cm.db.session.commit()
+
+    target = cm.db.session.execute(
+        cm.db.select(cm.Slot).where(
+            cm.Slot.topic == topic.id, cm.Slot.start_time == start
+        )
+    ).scalars().first()
+
+    # The calendar widget submits one checkbox per cell, named "slots-<day>-<slot>"
+    # (see chatmatch_calendar_widget), and index() reads slots via
+    # `if slotname in formdict` (app.py L367) — not through form.slots.data.
+    # _slot_name_for() produces exactly that key.
+    r = client.post("/", data={
+        "nickname": "reg-test",
+        "email": "reg-test@example.com",
+        "topic": str(topic.id),
+        _slot_name_for(target): "on",
+        "submit": "Submit",
+    }, follow_redirects=False)
+    assert r.status_code == 302  # redirect back to index
+
+    user = cm.db.session.execute(
+        cm.db.select(cm.User).where(cm.User.nickname == "reg-test")
+    ).scalars().first()
+    assert user is not None
+
+    match = cm.db.session.execute(
+        cm.db.select(cm.Match).where(cm.Match.user == user.id)
+    ).scalars().first()
+    assert match is not None
+    assert match.slot == target.id
+    assert match.confirmed is False
+
+
+# ---------------------------------------------------------------------------
+# Matching engine (the heart of the app)
+# ---------------------------------------------------------------------------
+def test_below_minimum_no_match(app_ctx):
+    topic = _get_topic("Cohabitation")
+    slot, _ = _scenario(topic.id, n_users=2)
+    assert topic.min_users == 3
+
+    cm.recalc_topic(topic.id)
+    cm.db.session.commit()
+    rows = _match_rows(slot.id)
+    assert len(rows) == 2
+    assert all(not r.confirmed for r in rows)
+
+
+def test_at_minimum_all_confirmed(app_ctx, email_capturer):
+    topic = _get_topic("Cohabitation")
+    email_capturer.clear()
+    slot, _matches = _scenario(topic.id, n_users=3)
+    assert topic.min_users == 3 and topic.max_users == 5
+
+    ok = cm.recalc_topic(topic.id)
+    cm.db.session.commit()
+    assert ok is True
+
+    rows = _match_rows(slot.id)
+    assert len(rows) == 3
+    assert all(r.confirmed for r in rows)
+    assert all(r.confirm_time for r in rows)
+
+    # Every confirmed user was emailed.
+    recipients = [r for r, _ in email_capturer]
+    for m in _matches:
+        user = cm.db.session.get(cm.User, m.user)
+        assert user.email in recipients, f"expected {user.email} in {recipients}"
+
+
+def test_overflow_only_max_users_confirmed(app_ctx):
+    topic = _get_topic("Cohabitation")
+    slot, _ = _scenario(topic.id, n_users=6)
+    assert topic.max_users == 5
+
+    cm.recalc_topic(topic.id)
+    cm.db.session.commit()
+    rows = _match_rows(slot.id)
+    assert len(rows) == 6
+    confirmed = [r for r in rows if r.confirmed]
+    pending = [r for r in rows if not r.confirmed]
+    assert len(confirmed) == 5
+    assert len(pending) == 1  # 6th waits (spec F4 overflow not implemented)
+
+
+def test_past_slot_is_skipped(app_ctx):
+    topic = _get_topic("Cohabitation")
+    slot, _ = _scenario(topic.id, future=False, n_users=3)
+    assert slot.start_time <= int(datetime.datetime.now().timestamp())
+
+    cm.recalc_topic(topic.id)
+    cm.db.session.commit()
+    rows = _match_rows(slot.id)
+    assert all(not r.confirmed for r in rows)
+
+
+def test_multiple_slots_same_pass_confirms_each(app_ctx, email_capturer):
+    # When two slots for the same topic both cross min_users in a single
+    # recalc pass, EVERY qualifying slot must be confirmed and each of its
+    # users must be emailed with *their own* slot's timeslot — not the other
+    # slot's. (This used to be broken: the earlier slots were processed
+    # against the last slot's users and their pending matches were silently
+    # dropped. Kept here as a regression guard.)
+    topic = _new_topic("MultiSlotFix")
+    email_capturer.clear()
+    s1, _ = _scenario(topic.id, n_users=3, day_offset=1)  # earlier slot
+    s2, _ = _scenario(topic.id, n_users=3, day_offset=2)  # later slot
+
+    ok = cm.recalc_topic(topic.id)
+    cm.db.session.commit()
+    assert ok is True
+
+    # Both slots crossed min_users and BOTH of their users are now confirmed.
+    assert all(r.confirmed for r in _match_rows(s1.id)), \
+        "earlier slot's users must be confirmed (was dropped before the fix)"
+    assert all(r.confirmed for r in _match_rows(s2.id)), \
+        "later slot's users must be confirmed"
+
+    # Each user got exactly one email: 3 for s1, 3 for s2, each listing that
+    # slot's own timeslot — and never the other slot's time.
+    s1_time = datetime.datetime.fromtimestamp(s1.start_time).strftime("%d.%m.%Y %H:%M")
+    s2_time = datetime.datetime.fromtimestamp(s2.start_time).strftime("%d.%m.%Y %H:%M")
+    assert s1_time != s2_time, "slots must have distinct times for this test to be meaningful"
+
+    s1_mails = [msg for _, msg in email_capturer if s1_time in msg]
+    s2_mails = [msg for _, msg in email_capturer if s2_time in msg]
+    assert len(s1_mails) == 3, f"expected 3 emails at s1's time, got {len(s1_mails)}"
+    assert len(s2_mails) == 3, f"expected 3 emails at s2's time, got {len(s2_mails)}"
+    for msg in s1_mails:
+        assert s2_time not in msg, "earlier slot's email leaked the later slot's time"
+    for msg in s2_mails:
+        assert s1_time not in msg, "later slot's email leaked the earlier slot's time"

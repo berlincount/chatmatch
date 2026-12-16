@@ -2,7 +2,7 @@
 
 ## 1. Overview
 
-A web application will connect participants of 39C3 with similar interests in small groups. Participants complete a form, select a topic and multiple time slots; the system automatically forms groups and notifies participants, who can then accept or decline. Minimum group size: 3, maximum: 5. Communication is by email, alternatively (if email is technically not feasible) via individual, passwordless self-service links.
+A web application will connect participants of 40C3 with similar interests in small groups. Participants complete a form, select a topic and multiple time slots; the system automatically forms groups and notifies participants, who can then accept or decline. Minimum group size: 3, maximum: 5. Communication is by email, alternatively (if email is technically not feasible) via individual, passwordless self-service links.
 
 ***
 
@@ -23,9 +23,9 @@ A web application will connect participants of 39C3 with similar interests in sm
     - Email address (validation required)
     - Topic selection (one topic per form; predefined list)
     - Date selection: Participants can indicate all their availabilities
-        - Day 1 (27.12.2025): Slots 1:00pm–7:30pm, selectable every 30 minutes
+        - Day 1 (27.12.2026): Slots 1:00pm–7:30pm, selectable every 30 minutes
         - Days 2/3 (28./29.12.): 11:00am–7:00pm, every 30 minutes
-        - Day 4 (30.12.2025): 11:00am–3:00pm, every 30 minutes
+        - Day 4 (30.12.2026): 11:00am–3:00pm, every 30 minutes
 
 **UI proposal for Availability:**
 For each day, show a table or button grid with selectable time slots. Use checkboxes per slot, separate tabs for each day. “Select all slots for this day” button is recommended for ease of use.

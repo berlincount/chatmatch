@@ -1,0 +1,129 @@
+# Repository Guidelines
+
+Project: **chatmatch** — Flask web app for 40C3 that matches participants into discussion groups of 3–5 by topic + 30-minute time slot. Nickname-only privacy (emails never shown), timezone Europe/Berlin, target 100–200 participants. Product requirements live in `spec.md` (F1–F10); license is AGPL-3.0.
+
+## Architecture & Data Flow
+
+Single-file Flask monolith: **`app.py`** (~1160 lines) plus Jinja templates and static favicons. No services, jobs, or background workers — everything runs synchronously inside the HTTP request.
+
+- `create_app()` (L922) is a factory, but it assigns to **module globals** (`app`, `bootstrap`, `db`, `session`); every function re-declares them with `global db`. There is no import-time app; gunicorn target is `app:create_app()`.
+- **Models** (SQLAlchemy 2.0 style, L73–139): `User` (`user_table`), `Topic` (`topic_table`), `Slot` (`slot_table`), `Match` (`match_table`). Plain `int` foreign keys with `UniqueConstraint`s, no ORM relationships. All timestamps are **naive epoch ints** via `datetime.now().timestamp()` — correct only if the host TZ is Europe/Berlin; there is no `zoneinfo`.
+- **Data flow on registration** (`index()`, L228): upsert `User` by nickname+email → diff submitted slot checkboxes against existing `Match` rows → insert/cancel/restore `Match` rows → one batched `db.session.commit()` → send confirmation email + run `recalc_topic(topic.id)` in-request → redirect.
+- **Matching** (`recalc_topic()`, L482–553): groups = active (non-cancelled) `Match` rows per slot; slots with `start_time <= now` are skipped; when a slot has ≥ `topic.min_users`, existing confirmed members plus FCFS-pending ones up to `max_users` get confirmed and emailed by `send_slot_mail()`. **No overflow/second-group logic** — surplus beyond `max_users` waits indefinitely (spec F4 "new group in next slot" is not implemented). A match can never be unconfirmed once set.
+- **Emails** (`send_mail`, L905): `SMTP_SSL`, one connection per recipient, plaintext with manually embedded `To:`/`From:` lines. `app.debug` doubles as an email-suppression switch (prints instead of sending) — safe to dev-run locally without configuring SMTP.
+- **Not implemented relative to spec**: .ics generation (F7), self-service passwordless links (F6, optional). `User.magic` is written but never used for links; `newmagic`, `lastuse_time`, and most `edit_time` columns are dead.
+
+## Bootstrap & first run
+
+There is no separate bootstrap step — `create_app()` (L925) **is** the bootstrap, and it runs the same code path on every process start, not just the first. The full block inside `with app.app_context():` (L987–1122):
+
+1. **Optional wipe** — only when `DANGER_DROP_DATABASE` is truthy, `db.drop_all()` runs first.
+2. **`db.create_all()`** — SQLAlchemy creates the four tables (`user_table`, `topic_table`, `slot_table`, `match_table`) from the model classes. Idempotent: on an existing database it's a no-op.
+3. **Seeding** — the system user, the topic list, and the slot grid are *re-attempted on every startup*:
+   - one `User` (`nickname = "system"`, `email = "system"`);
+   - one hidden "Default" topic plus six visible relationship topics (`min_users=3`, `max_users=5`) — the hidden "Default" is the topic id 1 that the form's `slots` field validates against (see FIXME at L301–302);
+   - **two `Slot` rows per half-hour** (HH:00 and HH:30) for every topic in the database (i.e. for the 7 seeded topics, plus any topic added since), at every 30-minute mark in the hardcoded 40C3 schedule: 27.12.2026 13:00–19:30 (with a special case skipping the 19:30 second half), 28./29.12.2026 11:00–18:30, 30.12.2026 11:00–14:30 — 53 slots per topic.
+4. **Idempotency is by exception, not detection.** Each seed block is wrapped in `try: ... except IntegrityError, PendingRollbackError: rollback()`; on a fresh database the inserts succeed, on subsequent starts they hit the unique constraints (`user_table.nickname`, `topic_table.topic`, `slot_table(start_time, topic)`) and the exception is swallowed. There is no "does this already exist?" check.
+5. **No migration framework** — schema changes require dropping the database (`DANGER_DROP_DATABASE=1`) or a manual migration; `db.create_all()` only creates missing tables, it does not add columns or indices.
+
+Practical consequences:
+
+- Pointing `DATABASE_URI` at an empty SQLite file (or a fresh directory) is enough for first run — no manual `CREATE TABLE` step.
+- Because seeding re-runs on every startup, **topic/slot rows added through the UI are safe** (the seed block only re-inserts the known rows), but **`db.session.rollback()` inside an `except` block is the standard pattern used throughout `app.py`** for this reason.
+- The schedule is hardcoded (see `Hardcoded seeds in create_app()` under Code Conventions). For a different event, editing the seed block — and then wiping or pre-seeding the target database — is the intended mechanism.
+- The seeded slots fall in the past as of any run after 31.12.2026, which means the seeded database has *zero future slots* and `recalc_topic()` skips them. Until the schedule is updated (or slots are inserted some other way), a fresh bootstrap will form zero groups regardless of registration.
+
+## Key Directories
+
+| Path | Purpose |
+| --- | --- |
+| `app.py` | Everything: config, models, forms, routes, matching, mail, seeding |
+| `templates/` | Jinja2 + bootstrap-flask. `base.html` (theme, flash, GDPR footer), `index.html` (landing + registration form). `register.html`, `flash.html` are leftover bootstrap-flask demo scaffolds; `admin.html` is a 20-byte theme-list stub; `site.webmanifest` is Jinja-processed |
+| `static/` | Favicons/webmanifest only — no source CSS/JS (bootstrap-flask serves the framework, `BOOTSTRAP_SERVE_LOCAL=True`) |
+| `spec.md` | Authoritative product requirements; changes to matching behavior should be checked against it |
+| `tests/` | pytest suite (10 tests): endpoints incl. recalc auth, registration flow, and the matching engine, incl. a multi-slot confirmation scenario. See Testing & QA |
+| `.github/workflows/main.yml` | CI: `test` job (uv sync + pytest) runs first; `build` job (Docker build + push) is gated on `test` passing via `needs` |
+
+## Development Commands
+
+Environment manager is **uv** (`uv.lock` committed, `.python-version` = 3.14).
+
+```bash
+uv sync                 # install deps into .venv from pyproject/lock
+DEBUG=1 python app.py   # dev server (flask run; DEBUG=1 also suppresses mail)
+# or: uv run python app.py
+```
+
+Production (matches `Dockerfile` CMD):
+
+```bash
+gunicorn --bind 0.0.0.0:8080 "app:create_app()"
+docker build -t ghcr.io/berlincount/chatmatch:latest .   # CI does this automatically for push+PR to main
+```
+
+Re-matching on demand (`/recalc_all_topics` re-matches every topic and mass-emails;
+it's meant to be hit from a cronjob — `CHATMATCH_RECALC_SECRET` **must be set in the
+environment**, otherwise the endpoint always returns 401):
+
+```bash
+curl -H "Authorization: <secret>" http://localhost:8080/recalc_all_topics
+```
+
+No lint or type-check tooling exists. Tests run with pytest (see Testing & QA). No local config files — all configuration is environment variables:
+
+| Var | Default | Notes |
+| --- | --- | --- |
+| `DATABASE_URI` | `sqlite:///dev.sqlite3` | Flask instance dir (`instance/`, gitignored) |
+| `SECRET_KEY` | `"dev"` | set in any non-local deployment |
+| `CHATMATCH_RECALC_SECRET` | `""` | expected `Authorization` header for `/recalc_all_topics`; empty = endpoint always 401 (fail-closed) |
+| `DEBUG` / `TESTING` / `DATABASE_ECHO` | off | **`bool(os.getenv(...))` pitfall**: `"0"`, `"false"`, etc. are truthy — use empty vs set, not false-like strings |
+| `SMTP_SERVER`, `SMTP_PORT` | `localhost` / 465 | plus `SMTP_USERNAME`, `SMTP_PASSWORD` (placeholder defaults) |
+| `SESSION_DIR` | `sessions` | cachelib `FileSystemCache` for Flask-Session |
+| `THEME` | `pulse` | bootswatch theme name |
+| `CHATMATCH_NAME/_TITLE/_THEME_COLOR/...` | see L938–948 | branding exposed to templates via `get_config()` Jinja global |
+| `DANGER_DROP_DATABASE` | off (empty) | **destructive**: any set value drops all tables at startup |
+
+## Code Conventions & Common Patterns
+
+- **No types on routes**, type annotations only on model columns (`Mapped[...]`); no docstrings anywhere. Match this baseline; don't introduce style churn in passing edits.
+- **Logging is `print()` with ✅/❎ emoji prefixes** plus `pprint` behind `if app.debug`; user-facing errors use `flash(msg, "danger")`.
+- **Error handling pattern**: `try: db.session.add/commit except IntegrityError:` → print + flash + `redirect(url_for("index"))`. This is the only guarded path; most other errors are uncaught (see known issues).
+- **Config**: inline `os.getenv` inside `app.config.from_mapping(...)` at L926 — no Config class.
+- **Hardcoded seeds in `create_app()`** (L987–1122): system user, hidden "Default" topic + 6 relationship topics (`min_users=3`, `max_users=5`), and 30-min slots for 2026-12-27…30 with per-day hour ranges (see Bootstrap & first run for the full schedule). For a new event date range, editing this seed block is the intended mechanism.
+- **Stale caches**: `fetch_topics()` / `fetch_slots(topic_id)` wrap DB queries in `@lru_cache(maxsize=16)` and are **never invalidated** — form choices can go stale until process restart. A FIXME also hardcodes `choices=fetch_slots(1)` in the live form (L301–302).
+- **Dead code is common**: unrouted demo functions (`register()`, L684, references an undefined `UserForm`; demo block L719+ references an undefined `Message` model), unused forms `RegisterButtonForm`/`HelloForm`, commented-out routes (`/register`, `/topics`, `/calendar`, …) whose templates don't exist. Don't "fix" or reuse them; treat as intentionally dormant.
+
+### Known issues to be aware of when editing
+
+1. `except IntegrityError, PendingRollbackError:` (L992, 1004, 1075, 1120) is **valid only on Python ≥3.14** (PEP 758 allows dropped parentheses). `pyproject.toml` claims `>=3.12` but the runtime everywhere is 3.14 — adding such clauses is fine on the pinned runtime, but parenthesized form stays portable if you want it.
+2. `/recalc_all_topics` is a **GET** (CSRF cannot protect GET) that re-matches everything and mass-emails. It's guarded by `CHATMATCH_RECALC_SECRET` compared constant-time against the `Authorization` header — the whole secret *is* the header value (no `Bearer ` scheme), and an unset/empty secret always yields 401 (fail-closed). Intended to be triggered via curl from a cronjob. There is still no admin auth anywhere (`/admin` only prints the theme list).
+3. `base64.b64encode(...)` (bytes) is assigned to `User.magic: Mapped[str]` (L323, L1000).
+
+## Important Files
+
+- `app.py` — single entry point; `if __name__ == "__main__"` at L1156. Registration + matching in `index()`/`recalc_topic()`, mail in `send_mail()`/`send_slot_mail()`.
+- `spec.md` — requirements F1–F10: group size 3–5, cancellation keeps a group only while ≥3 members remain and returns unexpired slots to the pool, nicknames-only privacy, .ics with Europe/Berlin. Use as the change contract.
+- `Dockerfile` — multi-stage with `uv:0.9.18`, runtime `python:3.14-slim-bookworm`, runs as root, port 8080 hardcoded, **installs from `requirements.txt` only** (never reads `pyproject.toml`/`uv.lock`).
+- `.github/workflows/main.yml` — build+push to `ghcr.io/berlincount/chatmatch:latest` on push and PR.
+
+## Runtime/Tooling Preferences
+
+- **Python 3.14** everywhere (`.python-version`, Docker base, CI). Don't downgrade assumptions in `pyproject.toml` without fixing the PEP 758 syntax above.
+- **uv** for local envs; Docker is the deployment unit.
+- **Dependency changes require updating two files**: `pyproject.toml` (local/uv) and `requirements.txt` (Docker authority). The `[project].dependencies` set is currently byte-identical in both — keep them in sync, and run `uv lock` after changing `pyproject.toml`. **Dev-only dependencies** (e.g. `pytest` in `[dependency-groups].dev`) live in `pyproject.toml` only and are *not* added to `requirements.txt` — the Dockerfile installs runtime deps from `requirements.txt` and never sees the dev group.
+- Port 8080 is hardcoded in the Dockerfile; there is no env var for it.
+
+## Testing & QA
+
+There is a **pytest suite in `tests/`** (10 tests, no lint/type tooling): endpoints (`test_index_renders_form`, `test_recalc_all_topics_requires_secret`, `test_recalc_all_topics_rejects_wrong_secret`, `test_recalc_all_topics_endpoint`), the registration form flow, and the matching engine (below/at/above `min_users`, overflow past `max_users`, past-slot skip, and `test_multiple_slots_same_pass_confirms_each`, which verifies that every qualifying slot in a single pass is confirmed and its users emailed with that slot's own timeslot). No ruff/mypy config.
+
+Run it (from the repo root):
+
+```bash
+uv run pytest          # pytest is in the [dependency-groups] dev group (pyproject.toml)
+# or: uv run --with pytest pytest
+```
+
+CI runs it in a `test` job (`uv sync` then `uv run pytest`); the Docker `build` job is gated on `test` via `needs`.
+
+Config notes for the harness (already wired in `tests/conftest.py`): `create_app()` accepts `test_config=None` but **never reads it** — pass overrides via environment instead, e.g. `DATABASE_URI` pointed at a temp dir before importing `app`. Because the seeding block inside `create_app()` re-runs on **every** call (see Bootstrap & first run), a fresh `DATABASE_URI` per test session is the simplest way to get a clean database; if you share one, the `try/except IntegrityError` seed blocks make repeated calls safe but the slot grid is pinned to the hardcoded 2026-12-27…30 schedule, so all seeded slots are past and `recalc_topic()` skips them — create future-dated slots in tests that need a match. Sessions use `SESSION_DIR` (point tests at a tmp dir). Tests patch `send_mail` before `create_app()` and require `DEBUG` unset, because `send_slot_mail` only persists `confirmed=True` in the non-debug branch. `CHATMATCH_RECALC_SECRET` is set to a known value so the recalc-endpoint tests can exercise both the 401 and 200 paths. The calendar form submits per-cell checkboxes named `slots-<day>-<slot>` (read via `if slotname in formdict`), not a `form.slots` field — POST tests must submit under that key.
