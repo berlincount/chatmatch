@@ -46,7 +46,7 @@ Practical consequences:
 
 ## Development Commands
 
-Environment manager is **uv** (`uv.lock` committed, `.python-version` = 3.14).
+Environment manager is **uv** (`uv.lock` committed, `.python-version` = 3.15).
 
 ```bash
 uv sync                 # install deps into .venv from pyproject/lock
@@ -95,7 +95,7 @@ No lint or type-check tooling exists. Tests run with pytest (see Testing & QA). 
 
 ### Known issues to be aware of when editing
 
-1. `except IntegrityError, PendingRollbackError:` (L992, 1004, 1075, 1120) is **valid only on Python ≥3.14** (PEP 758 allows dropped parentheses). `pyproject.toml` claims `>=3.12` but the runtime everywhere is 3.14 — adding such clauses is fine on the pinned runtime, but parenthesized form stays portable if you want it.
+1. `except IntegrityError, PendingRollbackError:` (L992, 1004, 1075, 1120) is **valid only on Python ≥3.14** (PEP 758 allows dropped parentheses). `pyproject.toml` claims `>=3.14` and the runtime everywhere is 3.15 — adding such clauses is fine on the pinned runtime, but parenthesized form stays portable if you want it.
 2. `/recalc_all_topics` is a **GET** (CSRF cannot protect GET) that re-matches everything and mass-emails. It's guarded by `CHATMATCH_RECALC_SECRET` compared constant-time against the `Authorization` header — the whole secret *is* the header value (no `Bearer ` scheme), and an unset/empty secret always yields 401 (fail-closed). Intended to be triggered via curl from a cronjob. There is still no admin auth anywhere (`/admin` only prints the theme list).
 3. `base64.b64encode(...)` (bytes) is assigned to `User.magic: Mapped[str]` (L323, L1000).
 
@@ -103,12 +103,12 @@ No lint or type-check tooling exists. Tests run with pytest (see Testing & QA). 
 
 - `app.py` — single entry point; `if __name__ == "__main__"` at L1156. Registration + matching in `index()`/`recalc_topic()`, mail in `send_mail()`/`send_slot_mail()`.
 - `spec.md` — requirements F1–F10: group size 3–5, cancellation keeps a group only while ≥3 members remain and returns unexpired slots to the pool, nicknames-only privacy, .ics with Europe/Berlin. Use as the change contract.
-- `Dockerfile` — multi-stage with `uv:0.9.18`, runtime `python:3.14-slim-bookworm`, runs as root, port 8080 hardcoded, **installs from `requirements.txt` only** (never reads `pyproject.toml`/`uv.lock`).
+- `Dockerfile` — multi-stage with `uv:0.13.16`, runtime `python:3.15-slim-bookworm`, runs as root, port 8080 hardcoded, **installs from `requirements.txt` only** (never reads `pyproject.toml`/`uv.lock`).
 - `.github/workflows/main.yml` — build+push to `ghcr.io/berlincount/chatmatch:latest` on push and PR.
 
 ## Runtime/Tooling Preferences
 
-- **Python 3.14** everywhere (`.python-version`, Docker base, CI). Don't downgrade assumptions in `pyproject.toml` without fixing the PEP 758 syntax above.
+- **Python 3.15** everywhere (`.python-version`, Docker base, CI). Don't downgrade assumptions in `pyproject.toml` without fixing the PEP 758 syntax above.
 - **uv** for local envs; Docker is the deployment unit.
 - **Dependency changes require updating two files**: `pyproject.toml` (local/uv) and `requirements.txt` (Docker authority). The `[project].dependencies` set is currently byte-identical in both — keep them in sync, and run `uv lock` after changing `pyproject.toml`. **Dev-only dependencies** (e.g. `pytest` in `[dependency-groups].dev`) live in `pyproject.toml` only and are *not* added to `requirements.txt` — the Dockerfile installs runtime deps from `requirements.txt` and never sees the dev group.
 - Port 8080 is hardcoded in the Dockerfile; there is no env var for it.
