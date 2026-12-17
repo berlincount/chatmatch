@@ -49,6 +49,31 @@ def get_config(key):
     return app.config[key]
 
 
+def get_build_identifier():
+    """Build a short identifier for footers: the commit id (with a "-dirty"
+    marker when the build had uncommitted changes) plus any env-provided
+    postfix. Returns "" when neither is set, so callers can skip the footer."""
+    global app
+    commit = (app.config.get("COMMIT_ID") or "").strip()
+    dirty = (app.config.get("COMMIT_DIRTY") or "").strip().lower() in {
+        "1", "true", "yes", "y", "dirty",
+    }
+    suffix = (app.config.get("CHATMATCH_VERSION_SUFFIX") or "").strip()
+    parts = []
+    if commit:
+        parts.append(commit + ("-dirty" if dirty else ""))
+    if suffix:
+        parts.append(suffix)
+    return " ".join(parts)
+
+
+def get_mail_footer():
+    """Plain-text footer for outgoing email, built from the same identifier.
+    Returns "" when no identifier is configured so callers can omit the line."""
+    ident = get_build_identifier()
+    return "You are receiving this from ChatMatch (%s).\n" % ident if ident else ""
+
+
 def list_themes():
     base = os.path.join(
         os.path.dirname(flask_bootstrap.__file__),
@@ -600,6 +625,8 @@ As soon as at least %d (max %d) people have signed up for a conversation about t
 If nobody signs up for the same topic & time slot you won't receive further messages.
 """ % (topic.min_users, topic.max_users)
 
+    message += get_mail_footer()
+
     if app.debug:
         print("RECIPIENT")
         print(user.email)
@@ -665,6 +692,8 @@ You will be meeting with the following list of people at the Relationship Geeks 
 
 Have a lot of fun!
 """
+
+    message += get_mail_footer()
 
     for user, match in users:
         if match.id in confirm_pending and not match.confirmed:
@@ -945,6 +974,9 @@ def create_app(test_config=None, debug=False):
             threshold=500, cache_dir=os.getenv("SESSION_DIR", "sessions")
         ),
         CHATMATCH_RECALC_SECRET=os.getenv("CHATMATCH_RECALC_SECRET", ""),
+        COMMIT_ID=os.getenv("COMMIT_ID", ""),
+        COMMIT_DIRTY=os.getenv("COMMIT_DIRTY", ""),
+        CHATMATCH_VERSION_SUFFIX=os.getenv("CHATMATCH_VERSION_SUFFIX", ""),
         CHATMATCH_NAME=os.getenv("CHATMATCH_NAME", "ChatMatch"),
         CHATMATCH_SHORT_NAME=os.getenv(
             "CHATMATCH_SHORT_NAME", os.getenv("CHATMATCH_NAME", "ChatMatch")
@@ -971,7 +1003,9 @@ def create_app(test_config=None, debug=False):
 """
     bootstrap = flask_bootstrap.Bootstrap5(app)
     db = SQLAlchemy(app, model_class=ChatMatch)
-    app.jinja_env.globals.update(get_config=get_config, list_themes=list_themes)
+    app.jinja_env.globals.update(
+        get_config=get_config, list_themes=list_themes, build_identifier=get_build_identifier
+    )
     csrf = CSRFProtect(app)
     session = Session(app)
 

@@ -44,6 +44,8 @@
     <footer class="text-center">
         {% block footer %}
             <small> &copy; 2025–<script>document.write(new Date().getFullYear())</script> <a href="https://github.com/berlincount">berlincount</a>, privacy follows GDPR rules, no data apart from statistics and nicknames shared.
+            {% set ident = build_identifier() %}
+            {% if ident %} · <code>{{ ident }}</code>{% endif %}
             </small>
         {% endblock %}
     </footer>
