@@ -34,4 +34,4 @@ RUN set -e; \
 # detected values from /build.env before starting the server.
 ENV COMMIT_ID="" COMMIT_DIRTY=""
 EXPOSE 8080
-CMD ["/bin/sh", "-c", ". /build.env && exec gunicorn --log-file=- --capture-output --log-level=debug --error-log=- --access-logfile=- --bind=0.0.0.0:8080 app:create_app()"]
+CMD ["/bin/sh", "-c", ". /build.env && exec gunicorn --log-file=- --capture-output --log-level=debug --error-log=- --access-logfile=- --bind=0.0.0.0:8080 'app:create_app()'"]
