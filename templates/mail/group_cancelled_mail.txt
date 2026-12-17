@@ -1,0 +1,21 @@
+From: Relationship Geeks Matching Service
+Subject: Your conversation was cancelled
+
+Hi {{ user.nickname }}!
+
+The conversation about "{{ topic.topic }}" we were looking forward to
+
+Timeslot: {{ timeslot }}
+
+has been cancelled, because too few people are attending. If you have other availabilities you indicated, we'll keep matching you for those.
+
+If you'd like to join a different conversation, just fill in the form again — it's all self-service.
+{% if ss_url %}
+
+Your personal link (no password needed), in case your other conversations are still on:
+{{ ss_url }}{% endif %}
+
+Have a great 40C3!
+{% if mail_footer %}
+
+{{ mail_footer }}{% endif %}
