@@ -25,7 +25,7 @@ RUN set -e; \
         COMMIT_ID=$(git log -1 --format=%h 2>/dev/null || echo unknown); \
     fi; \
     if [ -z "$COMMIT_DIRTY" ]; then \
-        if git diff-index --quiet HEAD 2>/dev/null; then COMMIT_DIRTY=0; else COMMIT_DIRTY=1; fi; \
+        if git diff-index HEAD 2>/dev/null; then COMMIT_DIRTY=0; else COMMIT_DIRTY=1; fi; \
     fi; \
     printf 'export COMMIT_ID=%s\nexport COMMIT_DIRTY=%s\n' "$COMMIT_ID" "$COMMIT_DIRTY" > /build.env; \
     . /build.env; \
