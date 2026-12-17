@@ -1,0 +1,55 @@
+{% extends 'base.html' %}
+{% block content %}
+<h2>{{ get_config('CHATMATCH_TITLE') }} — your conversations</h2>
+<p>Hi <strong>{{ user.nickname }}</strong>! Here is the current status of the conversations you signed up for. Confirm the ones you'd like, or decline the ones you'd rather not attend.</p>
+<div class="alert alert-info">
+  <strong>Save this link for later:</strong>
+  <code>{{ request.url }}</code> — it's yours alone, so you can check your status, confirm/decline, and download a calendar file any time.
+</div>
+
+{% if not entries %}
+  <div class="alert alert-warning">
+    You haven't signed up for any conversations yet. <a href="{{ url_for('index') }}">Fill in the form</a> to get matched.
+  </div>
+{% endif %}
+
+{% for e in entries %}
+  <div class="card mb-3">
+    <div class="card-body">
+      <h5 class="card-title">{{ e.topic.topic }}</h5>
+      <p class="card-text mb-1"><strong>When:</strong> {{ e.timeslot }}</p>
+      <p class="card-text mb-2"><strong>With:</strong> {% if e.nicknames %}{{ e.nicknames | join(', ') }}{% else %}(still forming){% endif %}</p>
+
+      {% if e.cancelled %}
+        <span class="badge bg-secondary">Declined</span>
+      {% elif e.expired %}
+        <span class="badge bg-dark">Slot passed</span>
+      {% elif e.confirmed %}
+        <span class="badge bg-success">Confirmed</span>
+      {% else %}
+        <span class="badge bg-warning text-dark">Pending — waiting to fill up</span>
+      {% endif %}
+
+      <hr>
+      {% if not e.cancelled and not e.expired %}
+        <form method="post" action="{{ url_for('self_service_accept', magic=magic) }}" class="d-inline">
+          {{ csrf_token() }}
+          <button type="submit" class="btn btn-success">Confirm</button>
+        </form>
+        <form method="post" action="{{ url_for('self_service_decline', magic=magic) }}" class="d-inline"
+              onsubmit="return confirm('Decline this conversation? If the group drops below {{ e.topic.min_users }} people it will be cancelled.');">
+          {{ csrf_token() }}
+          <button type="submit" class="btn btn-outline-danger">Decline</button>
+        </form>
+      {% endif %}
+      {% if e.confirmed %}
+        <a class="btn btn-outline-primary d-inline" href="{{ url_for('self_service_calendar', magic=magic) }}">Download .ics</a>
+      {% endif %}
+    </div>
+  </div>
+{% endfor %}
+
+<p class="text-muted small">
+  Cancellation is easiest up to 30 minutes before the meeting. If you decline and your group drops below the minimum, the meeting is cancelled and everyone is notified.
+</p>
+{% endblock %}
