@@ -27,6 +27,7 @@ from sqlalchemy.exc import IntegrityError, PendingRollbackError
 from sqlalchemy.orm import DeclarativeBase
 from sqlalchemy.orm import Mapped, mapped_column
 from cachelib.file import FileSystemCache
+from jinja2 import Environment, FileSystemLoader
 from functools import lru_cache
 import hmac
 import os
@@ -68,10 +69,36 @@ def get_build_identifier():
 
 
 def get_mail_footer():
-    """Plain-text footer for outgoing email, built from the same identifier.
+    """Plain-text footer line for outgoing email, built from the same identifier.
     Returns "" when no identifier is configured so callers can omit the line."""
     ident = get_build_identifier()
-    return "You are receiving this from ChatMatch (%s).\n" % ident if ident else ""
+    return "You are receiving this from ChatMatch (%s)." % ident if ident else ""
+
+
+# Plain-text email templates live in templates/mail/ and are rendered with a
+# dedicated Jinja environment (trim/lstrip blocks) so the loop and conditional
+# tags don't leave stray blank lines in the message body.
+_MAIL_ENV = None
+
+
+def _mail_environment():
+    global _MAIL_ENV
+    if _MAIL_ENV is None:
+        _MAIL_ENV = Environment(
+            loader=FileSystemLoader(
+                os.path.join(
+                    os.path.dirname(os.path.abspath(__file__)), "templates", "mail"
+                )
+            ),
+            trim_blocks=True,
+            lstrip_blocks=True,
+        )
+    return _MAIL_ENV
+
+
+def render_mail(template_name, **context):
+    """Render a plain-text email template from templates/mail/ with context vars."""
+    return _mail_environment().get_template(template_name).render(**context)
 
 
 def list_themes():
@@ -597,16 +624,8 @@ def send_topic_mail(user, topic):
         .order_by(Match.slot, Slot.start_time, Match.create_time)
     ).all()
 
-    message = """To: %s <%s>
-From: Relationship Geeks Matching Service
-Subject: You've signed up for a conversation
-
-Hi Relationship Geek!
-
-You've signed up for a conversation about %s for the following time slots:
-
-""" % (user.nickname, user.email, '"' + topic.topic + '"')
-
+    # One line per distinct slot (earliest first), skipping cancelled matches.
+    slot_lines = []
     slot_id = None
     for match, slot in slots:
         if slot.id != slot_id:
@@ -614,18 +633,21 @@ You've signed up for a conversation about %s for the following time slots:
             start_time = datetime.datetime.fromtimestamp(slot.start_time)
             end_time = start_time + datetime.timedelta(seconds=slot.duration)
             if not match.cancel_time:
-                message += "%s-%s\n" % (
-                    start_time.strftime("%d.%m.%Y %H:%M"),
-                    end_time.strftime("%H:%M"),
+                slot_lines.append(
+                    "%s-%s"
+                    % (
+                        start_time.strftime("%d.%m.%Y %H:%M"),
+                        end_time.strftime("%H:%M"),
+                    )
                 )
 
-    message += """
-As soon as at least %d (max %d) people have signed up for a conversation about this topic for one of the time above time slots we'll send you another message to confirm the conversation is happening!
-
-If nobody signs up for the same topic & time slot you won't receive further messages.
-""" % (topic.min_users, topic.max_users)
-
-    message += get_mail_footer()
+    message = render_mail(
+        "topic_mail.txt",
+        user=user,
+        topic=topic,
+        slot_lines=slot_lines,
+        mail_footer=get_mail_footer(),
+    )
 
     if app.debug:
         print("RECIPIENT")
@@ -665,38 +687,26 @@ def send_slot_mail(slot, topic, confirm_previous, confirm_pending):
         print("❎❎❎ SLOT MAIL %d UNSUCCESSFUL - Nicknames not collected?" % slot.id)
         return False
 
-    message = """From: Relationship Geeks Matching Service
-Subject: Conversation matched!
-
-Hi Relationship Geek!
-
-You've signed up for a conversation about %s, and we've found matches!
-
-""" % ('"' + topic.topic + '"',)
-
-    message += "Timeslot: "
-
     start_time = datetime.datetime.fromtimestamp(slot.start_time)
     end_time = start_time + datetime.timedelta(seconds=slot.duration)
-    message += "%s-%s\n" % (
+    timeslot = "%s-%s" % (
         start_time.strftime("%d.%m.%Y %H:%M"),
         end_time.strftime("%H:%M"),
     )
 
-    message += """
-You will be meeting with the following list of people at the Relationship Geeks assembly - if there is no space at the assembly please find one yourselves.
-
-"""
-    message += "\n".join(nicknames)
-    message += """
-
-Have a lot of fun!
-"""
-
-    message += get_mail_footer()
+    body = render_mail(
+        "slot_mail.txt",
+        topic=topic,
+        timeslot=timeslot,
+        nicknames=nicknames,
+        mail_footer=get_mail_footer(),
+    )
 
     for user, match in users:
         if match.id in confirm_pending and not match.confirmed:
+            # The To: header is per-recipient, so it's added to the shared body
+            # here rather than in the template.
+            message = "To: %s <%s>\n" % (user.nickname, user.email) + body
             if app.debug:
                 print("RECIPIENT")
                 print(user.email)
@@ -704,7 +714,6 @@ Have a lot of fun!
                 print(message)
                 print("ENDMESSAGE")
             else:
-                message = ("To: %s <%s>\n" % (user.nickname, user.email)) + message
                 send_mail(user.email, message)
 
                 db.session.query(Match).filter(Match.id == match.id).update(
