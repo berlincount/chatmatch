@@ -187,6 +187,102 @@ def test_recalc_all_topics_endpoint(client):
 
 
 # ---------------------------------------------------------------------------
+# Build identifier (commit id + dirty + env postfix) in footers
+# ---------------------------------------------------------------------------
+def _set_identifier(app, commit="", dirty="", suffix=""):
+    """Point the identifier config at test values; returns the originals so
+    the session-scoped app can be restored afterwards."""
+    originals = {
+        "COMMIT_ID": app.config.get("COMMIT_ID"),
+        "COMMIT_DIRTY": app.config.get("COMMIT_DIRTY"),
+        "CHATMATCH_VERSION_SUFFIX": app.config.get("CHATMATCH_VERSION_SUFFIX"),
+    }
+    app.config["COMMIT_ID"] = commit
+    app.config["COMMIT_DIRTY"] = dirty
+    app.config["CHATMATCH_VERSION_SUFFIX"] = suffix
+    return originals
+
+
+def test_build_identifier_composition(app):
+    orig = _set_identifier(app, commit="abc1234", dirty="1", suffix="test")
+    try:
+        assert cm.get_build_identifier() == "abc1234-dirty test"
+        assert "abc1234-dirty test" in cm.get_mail_footer()
+    finally:
+        app.config.update(orig)
+    # Nothing configured -> empty identifier, no footer line.
+    assert cm.get_build_identifier() == ""
+    assert cm.get_mail_footer() == ""
+
+
+def test_build_identifier_no_dirty_marker(app):
+    orig = _set_identifier(app, commit="abc1234", dirty="0", suffix="")
+    try:
+        assert cm.get_build_identifier() == "abc1234"
+    finally:
+        app.config.update(orig)
+
+
+def test_index_footer_shows_identifier(client, app):
+    orig = _set_identifier(app, commit="deadbee", dirty="1", suffix="canary")
+    try:
+        r = client.get("/")
+        body = r.data.decode("utf-8")
+        assert "deadbee-dirty" in body
+        assert "canary" in body
+    finally:
+        app.config.update(orig)
+
+
+def test_index_footer_absent_when_unconfigured(client, app):
+    orig = _set_identifier(app, commit="", dirty="", suffix="")
+    try:
+        body = client.get("/").data.decode("utf-8")
+        # No identifier -> no "· <code>" footer fragment at all.
+        assert "<code>" not in body
+    finally:
+        app.config.update(orig)
+
+
+def test_registration_email_includes_footer(app_ctx, email_capturer, client):
+    orig = _set_identifier(cm.app, commit="cafe00", dirty="0", suffix="")
+    email_capturer.clear()
+    try:
+        # Reuse the registration flow to force a confirmation email.
+        topic = _get_topic("Jealousy")
+        now = int(datetime.datetime.now().timestamp())
+        start = now + 7200  # distinct from test_registration_creates_user_and_match
+        sysuser = _system_user()
+        for topic_id in (1, topic.id):
+            slot = cm.Slot()
+            slot.topic = topic_id
+            slot.start_time = start
+            slot.duration = 1800
+            slot.creator = sysuser.id
+            slot.create_time = now
+            cm.db.session.add(slot)
+        cm.db.session.commit()
+        target = cm.db.session.execute(
+            cm.db.select(cm.Slot).where(
+                cm.Slot.topic == topic.id, cm.Slot.start_time == start
+            )
+        ).scalars().first()
+        client.post("/", data={
+            "nickname": "footer-test",
+            "email": "footer-test@example.com",
+            "topic": str(topic.id),
+            _slot_name_for(target): "on",
+            "submit": "Submit",
+        }, follow_redirects=False)
+        cm.db.session.commit()
+        assert email_capturer, "expected a confirmation email to be sent"
+        recipient, message = email_capturer[0]
+        assert "cafe00" in message
+    finally:
+        cm.app.config.update(orig)
+
+
+# ---------------------------------------------------------------------------
 # Registration flow (form -> user + match row)
 # ---------------------------------------------------------------------------
 def test_registration_creates_user_and_match(client, app_ctx):

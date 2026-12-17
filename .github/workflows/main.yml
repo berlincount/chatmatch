@@ -23,7 +23,12 @@ jobs:
         version: "0.13.16"
     - name: Install dependencies
       run: uv sync
+    # Give the app a realistic commit id so the webpage/email footer code path
+    # runs with a non-empty identifier. CI checkouts are clean, so no dirtiness
+    # marker is needed here (tests set their own values directly).
     - name: Run tests
+      env:
+        COMMIT_ID: ${{ github.sha }}
       run: uv run pytest
 
   build:
@@ -57,3 +62,8 @@ jobs:
         file: Dockerfile  # Ensure this path is correct
         tags: ghcr.io/berlincount/chatmatch:latest
         push: true
+      # The Dockerfile self-detects the commit id and dirtiness from the
+      # .git tree it copies in (git log / git diff-index --quiet HEAD), so a
+      # plain `docker build .` is already stamped. CI checkouts are clean, so
+      # no build args are required. Override with `--build-arg COMMIT_ID=...`
+      # / `COMMIT_DIRTY=...` only to force a specific stamp.

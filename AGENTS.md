@@ -41,7 +41,7 @@ Practical consequences:
 | `templates/` | Jinja2 + bootstrap-flask. `base.html` (theme, flash, GDPR footer), `index.html` (landing + registration form). `register.html`, `flash.html` are leftover bootstrap-flask demo scaffolds; `admin.html` is a 20-byte theme-list stub; `site.webmanifest` is Jinja-processed |
 | `static/` | Favicons/webmanifest only — no source CSS/JS (bootstrap-flask serves the framework, `BOOTSTRAP_SERVE_LOCAL=True`) |
 | `spec.md` | Authoritative product requirements; changes to matching behavior should be checked against it |
-| `tests/` | pytest suite (10 tests): endpoints incl. recalc auth, registration flow, and the matching engine, incl. a multi-slot confirmation scenario. See Testing & QA |
+| `tests/` | pytest suite (15 tests): endpoints incl. recalc auth, the build-identifier footer (commit id + dirty + postfix) in web/email, registration flow, and the matching engine incl. a multi-slot confirmation scenario. See Testing & QA |
 | `.github/workflows/main.yml` | CI: `test` job (uv sync + pytest) runs first; `build` job (Docker build + push) is gated on `test` passing via `needs` |
 
 ## Development Commands
@@ -76,6 +76,9 @@ No lint or type-check tooling exists. Tests run with pytest (see Testing & QA). 
 | `DATABASE_URI` | `sqlite:///dev.sqlite3` | Flask instance dir (`instance/`, gitignored) |
 | `SECRET_KEY` | `"dev"` | set in any non-local deployment |
 | `CHATMATCH_RECALC_SECRET` | `""` | expected `Authorization` header for `/recalc_all_topics`; empty = endpoint always 401 (fail-closed) |
+| `COMMIT_ID` | `""` | build commit id shown in webpage + email footers. **Auto-detected by the Dockerfile** from the copied-in `.git` tree (`git log -1 --format=%h`) — a plain local `docker build .` is already stamped. Set the env var (e.g. tests, `uv run`) or pass `--build-arg COMMIT_ID=...` to override. |
+| `COMMIT_DIRTY` | `""` | truthy (`1`/`true`/…) adds a `-dirty` marker to the footer identifier. **Auto-detected by the Dockerfile** via `git diff-index --quiet HEAD` (exit 0 = clean, 1 = dirty; ignores untracked files). Pass `--build-arg COMMIT_DIRTY=...` to force a value. |
+| `CHATMATCH_VERSION_SUFFIX` | `""` | free-form postfix appended to the footer identifier (e.g. a canary tag) |
 | `DEBUG` / `TESTING` / `DATABASE_ECHO` | off | **`bool(os.getenv(...))` pitfall**: `"0"`, `"false"`, etc. are truthy — use empty vs set, not false-like strings |
 | `SMTP_SERVER`, `SMTP_PORT` | `localhost` / 465 | plus `SMTP_USERNAME`, `SMTP_PASSWORD` (placeholder defaults) |
 | `SESSION_DIR` | `sessions` | cachelib `FileSystemCache` for Flask-Session |
@@ -103,7 +106,7 @@ No lint or type-check tooling exists. Tests run with pytest (see Testing & QA). 
 
 - `app.py` — single entry point; `if __name__ == "__main__"` at L1156. Registration + matching in `index()`/`recalc_topic()`, mail in `send_mail()`/`send_slot_mail()`.
 - `spec.md` — requirements F1–F10: group size 3–5, cancellation keeps a group only while ≥3 members remain and returns unexpired slots to the pool, nicknames-only privacy, .ics with Europe/Berlin. Use as the change contract.
-- `Dockerfile` — multi-stage with `uv:0.13.16`, runtime `python:3.15-slim-bookworm`, runs as root, port 8080 hardcoded, **installs from `requirements.txt` only** (never reads `pyproject.toml`/`uv.lock`).
+- `Dockerfile` — multi-stage with `uv:0.13.16`, runtime `python:3.15-slim-bookworm`, runs as root, port 8080 hardcoded, **installs from `requirements.txt` only** (never reads `pyproject.toml`/`uv.lock`). **Self-identifies at build time**: it installs `git`, copies in the `.git` tree (not in `.dockerignore`), and detects `COMMIT_ID` (`git log -1 --format=%h`) + `COMMIT_DIRTY` (`git diff-index --quiet HEAD`) into `/build.env`, which the `CMD` sources before launching gunicorn. So a plain local `docker build .` produces a stamped image with no build args; `COMMIT_ID` / `COMMIT_DIRTY` are optional `--build-arg` overrides.
 - `.github/workflows/main.yml` — build+push to `ghcr.io/berlincount/chatmatch:latest` on push and PR.
 
 ## Runtime/Tooling Preferences
@@ -115,7 +118,7 @@ No lint or type-check tooling exists. Tests run with pytest (see Testing & QA). 
 
 ## Testing & QA
 
-There is a **pytest suite in `tests/`** (10 tests, no lint/type tooling): endpoints (`test_index_renders_form`, `test_recalc_all_topics_requires_secret`, `test_recalc_all_topics_rejects_wrong_secret`, `test_recalc_all_topics_endpoint`), the registration form flow, and the matching engine (below/at/above `min_users`, overflow past `max_users`, past-slot skip, and `test_multiple_slots_same_pass_confirms_each`, which verifies that every qualifying slot in a single pass is confirmed and its users emailed with that slot's own timeslot). No ruff/mypy config.
+There is a **pytest suite in `tests/`** (15 tests, no lint/type tooling): endpoints (`test_index_renders_form`, `test_recalc_all_topics_requires_secret`, `test_recalc_all_topics_rejects_wrong_secret`, `test_recalc_all_topics_endpoint`), the build-identifier footer (`test_build_identifier_composition`, `test_build_identifier_no_dirty_marker`, `test_index_footer_shows_identifier`, `test_index_footer_absent_when_unconfigured`, `test_registration_email_includes_footer`), the registration form flow, and the matching engine (below/at/above `min_users`, overflow past `max_users`, past-slot skip, and `test_multiple_slots_same_pass_confirms_each`, which verifies that every qualifying slot in a single pass is confirmed and its users emailed with that slot's own timeslot). No ruff/mypy config.
 
 Run it (from the repo root):
 
