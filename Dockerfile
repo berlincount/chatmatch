@@ -13,9 +13,12 @@ RUN --mount=type=cache,target=/root/.cache/uv --mount=from=uv,source=/uv,target=
 COPY . .
 # --- Build identifier -----------------------------------------------------
 # Detect the commit id and whether the source has uncommitted tracked changes.
-# `git diff-index --quiet HEAD` is the canonical dirtiness check: exit 0 =
-# clean, 1 = dirty, and it ignores untracked files (so build artifacts, .venv,
-# instance/, etc. never count). Explicit build args override the detection so
+# Dirtiness: refresh the index first (avoids stat/timestamp mismatches), then
+# `git diff-index --quiet HEAD --ignore-cr-line-endings` — exit 0 = clean,
+# 1 = dirty, ignores untracked files (build artifacts, .venv, instance/, etc.
+# never count), and tolerates CRLF/LF differences so line-ending churn on
+# e.g. Windows never marks a clean checkout dirty. Explicit build args
+# override the detection so
 # `docker build --build-arg COMMIT_ID=... --build-arg COMMIT_DIRTY=...` still
 # works and non-git contexts can be stamped manually.
 ARG COMMIT_ID=""
@@ -25,7 +28,12 @@ RUN set -e; \
         COMMIT_ID=$(git log -1 --format=%h 2>/dev/null || echo unknown); \
     fi; \
     if [ -z "$COMMIT_DIRTY" ]; then \
-        if git diff-index HEAD 2>/dev/null; then COMMIT_DIRTY=0; else COMMIT_DIRTY=1; fi; \
+        git update-index -q --refresh 2>/dev/null || true; \
+        if git diff-index --quiet HEAD -- --ignore-cr-line-endings 2>/dev/null; then \
+            COMMIT_DIRTY=0; \
+        else \
+            COMMIT_DIRTY=1; \
+        fi; \
     fi; \
     printf 'export COMMIT_ID=%s\nexport COMMIT_DIRTY=%s\n' "$COMMIT_ID" "$COMMIT_DIRTY" > /build.env; \
     . /build.env; \
