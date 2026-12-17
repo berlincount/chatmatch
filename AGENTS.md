@@ -41,7 +41,7 @@ Practical consequences:
 | `templates/` | Jinja2 + bootstrap-flask. `base.html` (theme, flash, GDPR footer), `index.html` (landing + registration form). `mail/` holds the **plaintext email templates** (`topic_mail.txt`, `slot_mail.txt`) rendered via `render_mail()`. `register.html`, `flash.html` are leftover bootstrap-flask demo scaffolds; `admin.html` is a 20-byte theme-list stub; `site.webmanifest` is Jinja-processed |
 | `static/` | Favicons/webmanifest only — no source CSS/JS (bootstrap-flask serves the framework, `BOOTSTRAP_SERVE_LOCAL=True`) |
 | `spec.md` | Authoritative product requirements; changes to matching behavior should be checked against it |
-| `tests/` | pytest suite (15 tests): endpoints incl. recalc auth, the build-identifier footer (commit id + dirty + postfix) in web/email, registration flow, and the matching engine incl. a multi-slot confirmation scenario. See Testing & QA |
+| `tests/` | pytest suite (16 tests incl. a ruff lint guard): endpoints incl. recalc auth, the build-identifier footer (commit id + dirty + postfix) in web/email, registration flow, and the matching engine incl. a multi-slot confirmation scenario. See Testing & QA |
 | `.github/workflows/main.yml` | CI: `test` job (uv sync + pytest) runs first; `build` job (Docker build + push) is gated on `test` passing via `needs` |
 
 ## Development Commands
@@ -69,7 +69,13 @@ environment**, otherwise the endpoint always returns 401):
 curl -H "Authorization: <secret>" http://localhost:8080/recalc_all_topics
 ```
 
-No lint or type-check tooling exists. Tests run with pytest (see Testing & QA). No local config files — all configuration is environment variables:
+**Linting: ruff** (dev dependency in `[dependency-groups].dev`; config under `[tool.ruff]` in `pyproject.toml` — rules E/W/F/B, i.e. real-bug pyflakes + flake8-bugbear, *not* style). Run it:
+
+```bash
+uv run ruff check        # or: uv run ruff check --fix for safe auto-fixes
+```
+
+CI runs it in the `test` job before pytest, and a guard test (`test_ruff_check_passes`) runs the same command inside the pytest suite. No type-check tooling. Tests run with pytest (see Testing & QA). No local config files — all configuration is environment variables:
 
 | Var | Default | Notes |
 | --- | --- | --- |
@@ -118,15 +124,16 @@ No lint or type-check tooling exists. Tests run with pytest (see Testing & QA). 
 
 ## Testing & QA
 
-There is a **pytest suite in `tests/`** (15 tests, no lint/type tooling): endpoints (`test_index_renders_form`, `test_recalc_all_topics_requires_secret`, `test_recalc_all_topics_rejects_wrong_secret`, `test_recalc_all_topics_endpoint`), the build-identifier footer (`test_build_identifier_composition`, `test_build_identifier_no_dirty_marker`, `test_index_footer_shows_identifier`, `test_index_footer_absent_when_unconfigured`, `test_registration_email_includes_footer`), the registration form flow, and the matching engine (below/at/above `min_users`, overflow past `max_users`, past-slot skip, and `test_multiple_slots_same_pass_confirms_each`, which verifies that every qualifying slot in a single pass is confirmed and its users emailed with that slot's own timeslot). No ruff/mypy config.
+There is a **pytest suite in `tests/`** (16 tests, incl. a `test_ruff_check_passes` lint guard that shells out to ruff): endpoints (`test_index_renders_form`, `test_recalc_all_topics_requires_secret`, `test_recalc_all_topics_rejects_wrong_secret`, `test_recalc_all_topics_endpoint`), the build-identifier footer (`test_build_identifier_composition`, `test_build_identifier_no_dirty_marker`, `test_index_footer_shows_identifier`, `test_index_footer_absent_when_unconfigured`, `test_registration_email_includes_footer`), the registration form flow, and the matching engine (below/at/above `min_users`, overflow past `max_users`, past-slot skip, and `test_multiple_slots_same_pass_confirms_each`, which verifies that every qualifying slot in a single pass is confirmed and its users emailed with that slot's own timeslot). Ruff is configured in `pyproject.toml` (`[tool.ruff]`, rules E/W/F/B); there is no mypy config.
 
 Run it (from the repo root):
 
 ```bash
+uv run ruff check      # lint first (same rules CI enforces)
 uv run pytest          # pytest is in the [dependency-groups] dev group (pyproject.toml)
 # or: uv run --with pytest pytest
 ```
 
-CI runs it in a `test` job (`uv sync` then `uv run pytest`); the Docker `build` job is gated on `test` via `needs`.
+CI runs both in a `test` job (`uv sync` then `uv run ruff check` then `uv run pytest`); the Docker `build` job is gated on `test` via `needs`.
 
 Config notes for the harness (already wired in `tests/conftest.py`): `create_app()` accepts `test_config=None` but **never reads it** — pass overrides via environment instead, e.g. `DATABASE_URI` pointed at a temp dir before importing `app`. Because the seeding block inside `create_app()` re-runs on **every** call (see Bootstrap & first run), a fresh `DATABASE_URI` per test session is the simplest way to get a clean database; if you share one, the `try/except IntegrityError` seed blocks make repeated calls safe but the slot grid is pinned to the hardcoded 2026-12-27…30 schedule, so all seeded slots are past and `recalc_topic()` skips them — create future-dated slots in tests that need a match. Sessions use `SESSION_DIR` (point tests at a tmp dir). Tests patch `send_mail` before `create_app()` and require `DEBUG` unset, because `send_slot_mail` only persists `confirmed=True` in the non-debug branch. `CHATMATCH_RECALC_SECRET` is set to a known value so the recalc-endpoint tests can exercise both the 401 and 200 paths. The calendar form submits per-cell checkboxes named `slots-<day>-<slot>` (read via `if slotname in formdict`), not a `form.slots` field — POST tests must submit under that key.

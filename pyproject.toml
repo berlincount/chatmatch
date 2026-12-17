@@ -17,6 +17,30 @@ dependencies = [
 # Dev-only; not part of the runtime set that requirements.txt / the Dockerfile install.
 dev = [
     "pytest>=9.2.0",
+    "ruff>=0.14.0",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py314"
+
+# Conservative rule set for an existing codebase: focused on real bugs
+# (pyflakes' F for undefined names / unused imports / star-import shadows,
+# pyflakes' E/W for statement & syntax problems, and flake8-bugbear's B for
+# common pitfall patterns). Style/simplification rules (UP, SIM, I) are left
+# off so the linter catches defects without forcing a whole-file rewrite.
+[tool.ruff.lint]
+select = [
+    "E",  # pycodestyle errors (real statement/syntax problems)
+    "W",  # pycodestyle warnings (mostly whitespace that signals a bug)
+    "F",  # pyflakes
+    "B",  # flake8-bugbear
+]
+ignore = [
+    "E501",  # line length — handled by the formatter, not the linter
+    "E741",  # ambiguous variable names (l, O, I) — pre-existing, low value
+    "B905",  # zip without explicit strict — fine for our paired iterations
+    "B008",  # function call in argument default — Flask/WTForms idiom
 ]
 
 [tool.uv]

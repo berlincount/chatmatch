@@ -23,6 +23,8 @@ jobs:
         version: "0.13.16"
     - name: Install dependencies
       run: uv sync
+    - name: Lint (ruff)
+      run: uv run ruff check
     # Give the app a realistic commit id so the webpage/email footer code path
     # runs with a non-empty identifier. CI checkouts are clean, so no dirtiness
     # marker is needed here (tests set their own values directly).

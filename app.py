@@ -7,7 +7,6 @@ from collections import OrderedDict
 from flask import (
     Flask,
     render_template,
-    request,
     send_from_directory,
     url_for,
     flash,
@@ -19,7 +18,15 @@ import flask_bootstrap
 from flask_sqlalchemy import SQLAlchemy
 from flask_session import Session
 from flask_wtf import FlaskForm, CSRFProtect
-from wtforms.fields import *
+from wtforms.fields import (
+    BooleanField,
+    EmailField,
+    PasswordField,
+    SelectField,
+    SelectMultipleField,
+    StringField,
+    SubmitField,
+)
 from wtforms.widgets import html_params
 from wtforms.validators import DataRequired, Length
 from sqlalchemy import ForeignKey, UniqueConstraint, func
@@ -211,7 +218,7 @@ class HelloForm(FlaskForm):
 def fetch_topics():
     global db
     topics = db.session.execute(
-        db.select(Topic).where(Topic.hidden == False).order_by(Topic.id)
+        db.select(Topic).where(Topic.hidden.is_(False)).order_by(Topic.id)
     )
 
     choices = []
@@ -231,17 +238,13 @@ def fetch_slots(topic_id):
     # collect data for calendar view
     days = dict()
     slots = dict()
-    topic = Topic()
     for row in slot_rows:
-        # this will override the higher scope variable all of the time
-        topic = row.Topic
-
         now = datetime.datetime.now()
         start_time = datetime.datetime.fromtimestamp(row.Slot.start_time)
         end_time = start_time + datetime.timedelta(seconds=row.Slot.duration)
         day = start_time.strftime("%Y%m%d")
 
-        if not day in days:
+        if day not in days:
             days[day] = dict()
         slot = "%s-%s" % (start_time.strftime("%H:%M"), end_time.strftime("%H:%M"))
         if slot not in slots:
@@ -291,7 +294,7 @@ def index():
         ]
         titles = None
         body = None
-        for values, label, checked, render_kw in field.iter_choices():
+        for values, label, _, _ in field.iter_choices():
             if not titles and label == "titles":
                 titles = values
                 html.append('<thead class="thead-dark">\n <tr>\n')
@@ -528,7 +531,7 @@ def recalc_all_topics():
         return jsonify({"error": "unauthorized"}), 401
 
     topics = db.session.execute(
-        db.select(Topic).where(Topic.hidden == False).order_by(Topic.id)
+        db.select(Topic).where(Topic.hidden.is_(False)).order_by(Topic.id)
     )
     results = dict()
     for row in topics:
@@ -728,7 +731,9 @@ def send_slot_mail(slot, topic, confirm_previous, confirm_pending):
 
 
 def register():
-    form = UserForm()
+    # UserForm is intentionally left undefined (dormant bootstrap-flask demo,
+    # route is commented out); ruff can't see it past the star-import era.
+    form = UserForm()  # noqa: F821
     if form.validate_on_submit():
         flash("Form validated!")
         return redirect(url_for("index"))
@@ -739,8 +744,9 @@ def register():
 
 
 def test_table():
+    # Message is a dormant demo model (no table defined; route commented out).
     page = request.args.get("page", 1, type=int)
-    pagination = Message.query.paginate(page=page, per_page=10)
+    pagination = Message.query.paginate(page=page, per_page=10)  # noqa: F821
     messages = pagination.items
     titles = [
         ("id", "#"),
@@ -763,12 +769,12 @@ def test_table():
             }
         )
     return render_template(
-        "table.html", messages=messages, titles=titles, Message=Message, data=data
+        "table.html", messages=messages, titles=titles, Message=Message, data=data  # noqa: F821
     )
 
 
 def view_message(message_id):
-    message = Message.query.get(message_id)
+    message = Message.query.get(message_id)  # noqa: F821
     if message:
         return f'Viewing {message_id} with text "{message.text}". Return to <a href="/table">table</a>.'
     return f'Could not view message {message_id} as it does not exist. Return to <a href="/table">table</a>.'
@@ -783,7 +789,7 @@ def slot_form(slot_id):
 
 def edit_message(message_id):
     global db
-    message = Message.query.get(message_id)
+    message = Message.query.get(message_id)  # noqa: F821
     if message:
         message.draft = not message.draft
         db.session.commit()
@@ -793,7 +799,7 @@ def edit_message(message_id):
 
 def delete_message(message_id):
     global db
-    message = Message.query.get(message_id)
+    message = Message.query.get(message_id)  # noqa: F821
     if message:
         db.session.delete(message)
         db.session.commit()
@@ -877,7 +883,7 @@ def calendar():
             pprint.pp(end_time)
             pprint.pp(day)
 
-        if not day in days:
+        if day not in days:
             days[day] = dict()
         slot = "%s-%s" % (start_time.strftime("%H:%M"), end_time.strftime("%H:%M"))
         if slot not in slots:
@@ -1015,7 +1021,7 @@ def create_app(test_config=None, debug=False):
     app.jinja_env.globals.update(
         get_config=get_config, list_themes=list_themes, build_identifier=get_build_identifier
     )
-    csrf = CSRFProtect(app)
+    CSRFProtect(app)  # enables CSRF protection app-wide; the instance is not referenced elsewhere
     session = Session(app)
 
     app.add_url_rule("/", "index", index, methods=["GET", "POST"])

@@ -11,6 +11,8 @@
 import base64
 import datetime
 import os
+import shutil
+import subprocess
 from itertools import count
 
 import pytest
@@ -147,6 +149,24 @@ def _match_rows(slot_id):
     return cm.db.session.execute(
         cm.db.select(cm.Match).where(cm.Match.slot == slot_id)
     ).scalars().all()
+
+
+# ---------------------------------------------------------------------------
+# Lint guard (ruff)
+# ---------------------------------------------------------------------------
+def test_ruff_check_passes():
+    """Run the project's ruff linter (rules in pyproject.toml) and fail the
+    suite on any finding. ruff is a dev-only dependency, so skip rather than
+    fail if the environment doesn't provide it (e.g. `uv sync` without the dev
+    group). Keeps lint enforced from the test suite, not just CI."""
+    ruff = shutil.which("ruff")
+    if ruff is None:
+        pytest.skip("ruff not available in this environment")
+    result = subprocess.run(
+        [ruff, "check"], cwd=os.path.dirname(os.path.dirname(__file__)),
+        capture_output=True, text=True,
+    )
+    assert result.returncode == 0, "ruff found issues:\n" + result.stdout
 
 
 # ---------------------------------------------------------------------------
