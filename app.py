@@ -3,7 +3,6 @@
 
 from collections import OrderedDict
 
-# from flask import Flask, render_template, send_from_directory, flash, session
 from flask import (
     Flask,
     Response,
@@ -20,16 +19,13 @@ from flask_sqlalchemy import SQLAlchemy
 from flask_session import Session
 from flask_wtf import FlaskForm, CSRFProtect
 from wtforms.fields import (
-    BooleanField,
     EmailField,
-    PasswordField,
     SelectField,
     SelectMultipleField,
     StringField,
     SubmitField,
 )
 from wtforms.widgets import html_params
-from wtforms.validators import DataRequired, Length
 from sqlalchemy import ForeignKey, UniqueConstraint, func
 from sqlalchemy.exc import IntegrityError, PendingRollbackError
 from sqlalchemy.orm import DeclarativeBase
@@ -45,12 +41,6 @@ import pprint
 import datetime
 import smtplib
 import ssl
-
-# from enum import Enum
-# from markupsafe import Markup
-# from wtforms.validators import DataRequired, Length, Regexp
-# from sqlalchemy import Integer, String
-# from sqlalchemy import ForeignKey, UniqueConstraint
 
 
 def get_config(key):
@@ -309,21 +299,6 @@ class Match(ChatMatch):
     __table_args__ = (UniqueConstraint("slot", "user"),)
 
 
-class RegisterButtonForm(FlaskForm):
-    submit = SubmitField()
-
-
-class HelloForm(FlaskForm):
-    username = StringField("Username", validators=[DataRequired(), Length(1, 20)])
-    password = PasswordField("Password", validators=[DataRequired(), Length(8, 150)])
-    remember = BooleanField(
-        "Remember me",
-        description="Rember me on my next visit",
-        render_kw={"description_class": "fw-bold text-decoration-line-through"},
-    )
-    submit = SubmitField()
-
-
 @lru_cache(maxsize=16)
 def fetch_topics():
     global db
@@ -393,7 +368,6 @@ def index():
     def chatmatch_calendar_widget(field, ul_class="", **kwargs):
         kwargs.setdefault("type", "checkbox")
         field_id = kwargs.pop("id", field.id)
-        # html = ['<ul %s>' % html_params(id=field_id, class_=ul_class)]
         html = [
             '<div class="tables-responsive-sm">\n<table class="table table-striped" %s>\n'
             % html_params(id=field_id, class_=ul_class)
@@ -430,15 +404,6 @@ def index():
                         html.append("  <td><input %s /></td>\n" % html_params(**options))
                     else:
                         html.append("  <td></td>\n")
-
-            # for idx,value in values.items():
-            #  pprint.pp('value')
-            #  pprint.pp(value)
-            #  choice_id = '%s-%s-%s' % (field_id, label, value)
-            #  options = dict(kwargs, name=field.name, value=value, id=choice_id)
-            #  if checked:
-            #    options['checked'] = 'checked'
-            #  html.append('<td> %d %s </td>' % (idx,html_params(**options)))
             html.append(" </tr>\n")
         if body:
             html.append("</tbody>\n")
@@ -525,9 +490,6 @@ def index():
         matchslots = dict()
         for row in matches:
             matchslots[row.Match.slot] = row.Match
-        if app.debug and 0:
-            pprint.pp("matchslots")
-            pprint.pp(matchslots)
 
         # try to load all slots
         slots = db.session.execute(db.select(Slot).where(Slot.topic == topic.id)).all()
@@ -586,29 +548,6 @@ def index():
                 recalc = True
 
         db.session.commit()
-
-        # class Slot(ChatMatch):
-        #     __tablename__ = "slot_table"
-        #
-        #     id: Mapped[int] = mapped_column(primary_key=True)
-        #     topic: Mapped[int] = mapped_column(ForeignKey("topic_table.id"))
-        #     start_time: Mapped[int]
-        #     duration: Mapped[int]
-        #     creator: Mapped[int] = mapped_column(ForeignKey("user_table.id"))
-        #     create_time: Mapped[int]
-        #     editor: Mapped[int | None] = mapped_column(ForeignKey("user_table.id"))
-        #     edit_time: Mapped[int | None]
-
-        # class Match(ChatMatch):
-        #    __tablename__ = "match_table"
-        #
-        #    id: Mapped[int] = mapped_column(primary_key=True)
-        #    slot: Mapped[int] = mapped_column(ForeignKey("slot_table.id"))
-        #    user: Mapped[int] = mapped_column(ForeignKey("user_table.id"))
-        #    create_time: Mapped[int]
-        #    confirmed: Mapped[bool]
-        #    confirm_time: Mapped[int | None]
-        #    cancel_time: Mapped[int | None]
 
         ss_url = self_service_url(user)
         if ss_url:
@@ -1045,221 +984,6 @@ def self_service_calendar(magic):
     )
 
 
-def register():
-    # UserForm is intentionally left undefined (dormant bootstrap-flask demo,
-    # route is commented out); ruff can't see it past the star-import era.
-    form = UserForm()  # noqa: F821
-    if form.validate_on_submit():
-        flash("Form validated!")
-        return redirect(url_for("index"))
-    return render_template(
-        "register.html",
-        form=form,
-    )
-
-
-def test_table():
-    # Message is a dormant demo model (no table defined; route commented out).
-    page = request.args.get("page", 1, type=int)
-    pagination = Message.query.paginate(page=page, per_page=10)  # noqa: F821
-    messages = pagination.items
-    titles = [
-        ("id", "#"),
-        ("text", "Message"),
-        ("author", "Author"),
-        ("category", "Category"),
-        ("draft", "Draft"),
-        ("create_time", "Create Time"),
-    ]
-    data = []
-    for msg in messages:
-        data.append(
-            {
-                "id": msg.id,
-                "text": msg.text,
-                "author": msg.author,
-                "category": msg.category,
-                "draft": msg.draft,
-                "create_time": msg.create_time,
-            }
-        )
-    return render_template(
-        "table.html",
-        messages=messages,
-        titles=titles,
-        Message=Message,  # noqa: F821
-        data=data,
-    )
-
-
-def view_message(message_id):
-    message = Message.query.get(message_id)  # noqa: F821
-    if message:
-        return f'Viewing {message_id} with text "{message.text}". Return to <a href="/table">table</a>.'
-    return f'Could not view message {message_id} as it does not exist. Return to <a href="/table">table</a>.'
-
-
-def slot_form(slot_id):
-    slot = Slot.query.get(slot_id)
-    if slot:
-        return f'Viewing {slot_id} with confirmed "{slot.confirmed}". Return to <a href="/calendar">calendar</a>.'
-    return f'Could not view slot {slot_id} as it does not exist. Return to <a href="/calendar">calendar</a>.'
-
-
-def edit_message(message_id):
-    global db
-    message = Message.query.get(message_id)  # noqa: F821
-    if message:
-        message.draft = not message.draft
-        db.session.commit()
-        return f'Message {message_id} has been editted by toggling draft status. Return to <a href="/table">table</a>.'
-    return f'Message {message_id} did not exist and could therefore not be edited. Return to <a href="/table">table</a>.'
-
-
-def delete_message(message_id):
-    global db
-    message = Message.query.get(message_id)  # noqa: F821
-    if message:
-        db.session.delete(message)
-        db.session.commit()
-        return f'Message {message_id} has been deleted. Return to <a href="/table">table</a>.'
-    return f'Message {message_id} did not exist and could therefore not be deleted. Return to <a href="/table">table</a>.'
-
-
-def like_message(message_id):
-    return f'Liked the message {message_id}. Return to <a href="/table">table</a>.'
-
-
-def new_message():
-    return 'Here is the new message page. Return to <a href="/table">table</a>.'
-
-
-def topics():
-    return render_template("topics.html")
-
-
-def calendar():
-    global app, db
-    # get topic argument from URL
-    topic_id = request.args.get("topic", 1, type=int)
-
-    # fetch Matches for Slots
-    match_rows = db.session.execute(
-        db.select(Match).where(Match.slot == Slot.id, Slot.topic == topic_id)
-    )
-    if app.debug and 0:
-        pprint.pp(topic_id)
-        pprint.pp(match_rows)
-
-    # prepare matches
-    matches = dict()
-    for row in match_rows:
-        if app.debug and 0:
-            pprint.pp(row)
-            pprint.pp(type(row.Match))
-            pprint.pp(row.Match.__dict__)
-        if row.Match.slot not in matches:
-            matches[row.Match.slot] = dict()
-            matches[row.Match.slot]["matched"] = 0
-            matches[row.Match.slot]["confirmed"] = 0
-            matches[row.Match.slot]["cancelled"] = 0
-        matches[row.Match.slot]["matched"] += 1
-        matches[row.Match.slot]["confirmed"] += 1 if row.Match.confirmed else 0
-        matches[row.Match.slot]["cancelled"] += 1 if row.Match.cancel_time else 0
-
-    if app.debug and 0:
-        pprint.pp(matches)
-
-    # fetch Slots and Topic
-    slot_rows = db.session.execute(
-        db.select(Slot, Topic).where(Slot.topic == Topic.id, Topic.id == topic_id)
-    )
-    if app.debug and 0:
-        print(topic_id)
-        pprint.pp(slot_rows)
-
-    # collect data for calendar view
-    days = dict()
-    slots = dict()
-    topic = Topic()
-    for row in slot_rows:
-        if app.debug and 0:
-            pprint.pp(row)
-            pprint.pp(type(row.Slot))
-            pprint.pp(row.Slot.__dict__)
-            pprint.pp(type(row.Topic))
-            pprint.pp(row.Topic.__dict__)
-
-        # this will override the higher scope variable all of the time
-        topic = row.Topic
-
-        start_time = datetime.datetime.fromtimestamp(row.Slot.start_time)
-        end_time = start_time + datetime.timedelta(seconds=row.Slot.duration)
-        day = start_time.strftime("%Y%m%d")
-
-        if app.debug and 0:
-            pprint.pp(start_time)
-            pprint.pp(end_time)
-            pprint.pp(day)
-
-        if day not in days:
-            days[day] = dict()
-        slot = "%s-%s" % (start_time.strftime("%H:%M"), end_time.strftime("%H:%M"))
-        if slot not in slots:
-            slots[slot] = 0
-        else:
-            slots[slot] += 1
-
-        # construct slot cell entry
-        matched = 0
-        confirmed = 0
-        cancelled = 0
-        if row.Slot.id in matches:
-            matched = matches[row.Slot.id]["matched"]
-            confirmed = matches[row.Slot.id]["confirmed"]
-            cancelled = matches[row.Slot.id]["cancelled"]
-
-        days[day][slot] = '<a href="%s">%d/%d, %d confirmed</a>' % (
-            url_for("slot_form", slot_id=row.Slot.id),
-            matched - cancelled,
-            topic.min_users,
-            confirmed,
-        )
-
-    # create headings
-    titles = [("slot", "Slot")]
-    safe_columns = []
-    for day in days.keys():
-        titles.append((day, datetime.datetime.strptime(day, "%Y%m%d").strftime("%d.%m.%Y")))
-        safe_columns.append(day)
-
-    if app.debug and 0:
-        pprint.pp(titles)
-        pprint.pp(days)
-
-    # pivot data into calendar structure
-    calendar = []
-    for slot in dict(sorted(slots.items())):
-        entry = dict()
-        entry["slot"] = slot
-        for day, dayslots in days.items():
-            if slot in dayslots:
-                entry[day] = dayslots[slot]
-        if app.debug and 0:
-            pprint.pp(entry)
-        calendar.append(entry)
-
-    # render calendar
-    return render_template(
-        "calendar.html",
-        titles=titles,
-        calendar=calendar,
-        topic_title=topic.topic,
-        topic_description=topic.description,
-        safe_columns=safe_columns,
-    )
-
-
 def admin():
     return render_template("admin.html")
 
@@ -1272,8 +996,19 @@ def favicon():
     return send_from_directory("static", "favicon.ico")
 
 
+def encode_mail(message):
+    """Prepare a mail body for smtplib: declare UTF-8 and return encoded bytes.
+    smtplib.SMTP.sendmail() would otherwise call .encode("ascii") on a str
+    body and raise on any non-ASCII char (em-dashes, accented nicknames, …).
+    Already-bytes input is returned unchanged."""
+    if isinstance(message, str):
+        message = ("Content-Type: text/plain; charset=utf-8\n\n" + message).encode("utf-8")
+    return message
+
+
 def send_mail(recipient, message):
     print("SENDING MAIL TO %s" % recipient)
+    message = encode_mail(message)
     context = ssl.create_default_context()
     with smtplib.SMTP_SSL(
         os.getenv("SMTP_SERVER", "localhost"),
@@ -1351,16 +1086,6 @@ def create_app(test_config=None, debug=False):
     app.add_url_rule(
         "/s/<magic>/calendar.ics", "self_service_calendar", self_service_calendar, methods=["GET"]
     )
-    # app.add_url_rule("/register", "register", register, methods=["GET", "POST"])
-    # app.add_url_rule("/table", "test_table", test_table)
-    # app.add_url_rule("/table/<int:message_id>/view", "view_message", view_message)
-    # app.add_url_rule("/slot/<int:slot_id>", "slot_form", slot_form)
-    # app.add_url_rule("/table/<int:message_id>/edit", "edit_message", edit_message)
-    # app.add_url_rule( "/table/<int:message_id>/delete", "delete_message", delete_message, methods=["POST"],)
-    # app.add_url_rule("/table/<int:message_id>/like", "like_message", like_message)
-    # app.add_url_rule("/table/new-message", "new_message", new_message)
-    # app.add_url_rule("/topics", "topics", topics)
-    # app.add_url_rule("/calendar", "calendar", calendar)
     app.add_url_rule("/admin", "admin", admin)
     app.add_url_rule("/site.webmanifest", "site_webmanifest", site_webmanifest)
     app.add_url_rule("/favicon.ico", "favicon", favicon)
@@ -1503,34 +1228,8 @@ def create_app(test_config=None, debug=False):
                 db.session.rollback()
                 pass
 
-        #    - Day 1 (27.12.2026): Slots 1:00pm–7:30pm, selectable every 30 minutes
-        #    - Days 2/3 (28./29.12.): 11:00am–7:00pm, every 30 minutes
-        #    - Day 4 (30.12.2026): 11:00am–3:00pm, every 30 minutes
-        # for i in range(20):
-        #     url = 'mailto:x@t.me'
-        #     if i % 7 == 0:
-        #         url = 'www.t.me'
-        #     elif i % 7 == 1:
-        #         url = 'https://t.me'
-        #     elif i % 7 == 2:
-        #         url = 'http://t.me'
-        #     elif i % 7 == 3:
-        #         url = 'http://t'
-        #     elif i % 7 == 4:
-        #         url = 'http://'
-        #     elif i % 7 == 5:
-        #         url = 'x@t.me'
-        #     m = Message(
-        #         text=f'Message {i+1} {url}',
-        #         author=f'Author {i+1}',
-        #         create_time=4321*(i+1)
-        #         )
-        #     if i % 2:
-        #         m.category = MyCategory.CAT2
-        #     if i % 4:
-        #         m.draft = True
-        #     db.session.add(m)
-        #     db.session.commit()
+        # 40C3 schedule: Day 1 (27.12.2026) 13:00–19:30; Days 2/3 (28./29.12.)
+        # 11:00–18:30; Day 4 (30.12.2026) 11:00–14:30, all selectable every 30 min.
 
     return app
 
