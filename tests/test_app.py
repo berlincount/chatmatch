@@ -69,9 +69,11 @@ def app_ctx(app):
 # Helpers
 # ---------------------------------------------------------------------------
 def _get_topic(name):
-    return cm.db.session.execute(
-        cm.db.select(cm.Topic).where(cm.Topic.topic == name)
-    ).scalars().first()
+    return (
+        cm.db.session.execute(cm.db.select(cm.Topic).where(cm.Topic.topic == name))
+        .scalars()
+        .first()
+    )
 
 
 def _new_topic(name, min_users=3, max_users=5):
@@ -91,9 +93,11 @@ def _new_topic(name, min_users=3, max_users=5):
 
 
 def _system_user():
-    return cm.db.session.execute(
-        cm.db.select(cm.User).where(cm.User.nickname == "system")
-    ).scalars().first()
+    return (
+        cm.db.session.execute(cm.db.select(cm.User).where(cm.User.nickname == "system"))
+        .scalars()
+        .first()
+    )
 
 
 def _slot_name_for(slot):
@@ -146,9 +150,11 @@ def _scenario(topic_id, future=True, n_users=3, day_offset=None):
 
 
 def _match_rows(slot_id):
-    return cm.db.session.execute(
-        cm.db.select(cm.Match).where(cm.Match.slot == slot_id)
-    ).scalars().all()
+    return (
+        cm.db.session.execute(cm.db.select(cm.Match).where(cm.Match.slot == slot_id))
+        .scalars()
+        .all()
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -163,10 +169,28 @@ def test_ruff_check_passes():
     if ruff is None:
         pytest.skip("ruff not available in this environment")
     result = subprocess.run(
-        [ruff, "check"], cwd=os.path.dirname(os.path.dirname(__file__)),
-        capture_output=True, text=True,
+        [ruff, "check"],
+        cwd=os.path.dirname(os.path.dirname(__file__)),
+        capture_output=True,
+        text=True,
     )
     assert result.returncode == 0, "ruff found issues:\n" + result.stdout
+
+
+def test_ruff_format_passes():
+    """Run the project's ruff formatter in --check mode and fail the suite if
+    any file would be reformatted. Same rationale as test_ruff_check_passes:
+    keep formatting enforced from the test suite, not just CI."""
+    ruff = shutil.which("ruff")
+    if ruff is None:
+        pytest.skip("ruff not available in this environment")
+    result = subprocess.run(
+        [ruff, "format", "--check"],
+        cwd=os.path.dirname(os.path.dirname(__file__)),
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, "ruff format would reformat files:\n" + result.stdout
 
 
 # ---------------------------------------------------------------------------
@@ -283,18 +307,24 @@ def test_registration_email_includes_footer(app_ctx, email_capturer, client):
             slot.create_time = now
             cm.db.session.add(slot)
         cm.db.session.commit()
-        target = cm.db.session.execute(
-            cm.db.select(cm.Slot).where(
-                cm.Slot.topic == topic.id, cm.Slot.start_time == start
+        target = (
+            cm.db.session.execute(
+                cm.db.select(cm.Slot).where(cm.Slot.topic == topic.id, cm.Slot.start_time == start)
             )
-        ).scalars().first()
-        client.post("/", data={
-            "nickname": "footer-test",
-            "email": "footer-test@example.com",
-            "topic": str(topic.id),
-            _slot_name_for(target): "on",
-            "submit": "Submit",
-        }, follow_redirects=False)
+            .scalars()
+            .first()
+        )
+        client.post(
+            "/",
+            data={
+                "nickname": "footer-test",
+                "email": "footer-test@example.com",
+                "topic": str(topic.id),
+                _slot_name_for(target): "on",
+                "submit": "Submit",
+            },
+            follow_redirects=False,
+        )
         cm.db.session.commit()
         assert email_capturer, "expected a confirmation email to be sent"
         recipient, message = email_capturer[0]
@@ -327,33 +357,43 @@ def test_registration_creates_user_and_match(client, app_ctx):
         cm.db.session.add(slot)
     cm.db.session.commit()
 
-    target = cm.db.session.execute(
-        cm.db.select(cm.Slot).where(
-            cm.Slot.topic == topic.id, cm.Slot.start_time == start
+    target = (
+        cm.db.session.execute(
+            cm.db.select(cm.Slot).where(cm.Slot.topic == topic.id, cm.Slot.start_time == start)
         )
-    ).scalars().first()
+        .scalars()
+        .first()
+    )
 
     # The calendar widget submits one checkbox per cell, named "slots-<day>-<slot>"
     # (see chatmatch_calendar_widget), and index() reads slots via
     # `if slotname in formdict` (app.py L367) — not through form.slots.data.
     # _slot_name_for() produces exactly that key.
-    r = client.post("/", data={
-        "nickname": "reg-test",
-        "email": "reg-test@example.com",
-        "topic": str(topic.id),
-        _slot_name_for(target): "on",
-        "submit": "Submit",
-    }, follow_redirects=False)
+    r = client.post(
+        "/",
+        data={
+            "nickname": "reg-test",
+            "email": "reg-test@example.com",
+            "topic": str(topic.id),
+            _slot_name_for(target): "on",
+            "submit": "Submit",
+        },
+        follow_redirects=False,
+    )
     assert r.status_code == 302  # redirect back to index
 
-    user = cm.db.session.execute(
-        cm.db.select(cm.User).where(cm.User.nickname == "reg-test")
-    ).scalars().first()
+    user = (
+        cm.db.session.execute(cm.db.select(cm.User).where(cm.User.nickname == "reg-test"))
+        .scalars()
+        .first()
+    )
     assert user is not None
 
-    match = cm.db.session.execute(
-        cm.db.select(cm.Match).where(cm.Match.user == user.id)
-    ).scalars().first()
+    match = (
+        cm.db.session.execute(cm.db.select(cm.Match).where(cm.Match.user == user.id))
+        .scalars()
+        .first()
+    )
     assert match is not None
     assert match.slot == target.id
     assert match.confirmed is False
@@ -439,10 +479,10 @@ def test_multiple_slots_same_pass_confirms_each(app_ctx, email_capturer):
     assert ok is True
 
     # Both slots crossed min_users and BOTH of their users are now confirmed.
-    assert all(r.confirmed for r in _match_rows(s1.id)), \
+    assert all(r.confirmed for r in _match_rows(s1.id)), (
         "earlier slot's users must be confirmed (was dropped before the fix)"
-    assert all(r.confirmed for r in _match_rows(s2.id)), \
-        "later slot's users must be confirmed"
+    )
+    assert all(r.confirmed for r in _match_rows(s2.id)), "later slot's users must be confirmed"
 
     # Each user got exactly one email: 3 for s1, 3 for s2, each listing that
     # slot's own timeslot — and never the other slot's time.

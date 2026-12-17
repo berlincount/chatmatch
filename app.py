@@ -64,7 +64,11 @@ def get_build_identifier():
     global app
     commit = (app.config.get("COMMIT_ID") or "").strip()
     dirty = (app.config.get("COMMIT_DIRTY") or "").strip().lower() in {
-        "1", "true", "yes", "y", "dirty",
+        "1",
+        "true",
+        "yes",
+        "y",
+        "dirty",
     }
     suffix = (app.config.get("CHATMATCH_VERSION_SUFFIX") or "").strip()
     parts = []
@@ -93,9 +97,7 @@ def _mail_environment():
     if _MAIL_ENV is None:
         _MAIL_ENV = Environment(
             loader=FileSystemLoader(
-                os.path.join(
-                    os.path.dirname(os.path.abspath(__file__)), "templates", "mail"
-                )
+                os.path.join(os.path.dirname(os.path.abspath(__file__)), "templates", "mail")
             ),
             trim_blocks=True,
             lstrip_blocks=True,
@@ -217,9 +219,7 @@ class HelloForm(FlaskForm):
 @lru_cache(maxsize=16)
 def fetch_topics():
     global db
-    topics = db.session.execute(
-        db.select(Topic).where(Topic.hidden.is_(False)).order_by(Topic.id)
-    )
+    topics = db.session.execute(db.select(Topic).where(Topic.hidden.is_(False)).order_by(Topic.id))
 
     choices = []
     for row in topics:
@@ -267,9 +267,7 @@ def fetch_slots(topic_id):
     # row headings
     titles = [("slot", "Slot")]
     for day in days.keys():
-        titles.append(
-            (day, datetime.datetime.strptime(day, "%Y%m%d").strftime("%d.%m."))
-        )
+        titles.append((day, datetime.datetime.strptime(day, "%Y%m%d").strftime("%d.%m.")))
 
     # convert to choices structure
     choices = [(titles, "titles")]
@@ -321,9 +319,7 @@ def index():
                             if "disabled" in kwargs:
                                 del kwargs["disabled"]
                         options = dict(kwargs, name=choice_id, id=choice_id)
-                        html.append(
-                            "  <td><input %s /></td>\n" % html_params(**options)
-                        )
+                        html.append("  <td><input %s /></td>\n" % html_params(**options))
                     else:
                         html.append("  <td></td>\n")
 
@@ -417,9 +413,7 @@ def index():
         topic = topics[0].Topic
 
         # try to load user's slots
-        matches = db.session.execute(
-            db.select(Match).where(Match.user == user.id)
-        ).all()
+        matches = db.session.execute(db.select(Match).where(Match.user == user.id)).all()
         matchslots = dict()
         for row in matches:
             matchslots[row.Match.slot] = row.Match
@@ -474,9 +468,7 @@ def index():
 
             elif row.Slot.id in matchslots.keys():
                 print("✅ CANCEL MATCH %s" % slotname)
-                db.session.query(Match).filter(
-                    Match.id == matchslots[row.Slot.id].id
-                ).update(
+                db.session.query(Match).filter(Match.id == matchslots[row.Slot.id].id).update(
                     {
                         "confirmed": False,
                         "edit_time": int(datetime.datetime.now().timestamp()),
@@ -530,9 +522,7 @@ def recalc_all_topics():
     if not expected or not hmac.compare_digest(provided.encode(), expected.encode()):
         return jsonify({"error": "unauthorized"}), 401
 
-    topics = db.session.execute(
-        db.select(Topic).where(Topic.hidden.is_(False)).order_by(Topic.id)
-    )
+    topics = db.session.execute(db.select(Topic).where(Topic.hidden.is_(False)).order_by(Topic.id))
     results = dict()
     for row in topics:
         results[row.Topic.id] = recalc_topic(row.Topic.id)
@@ -548,16 +538,12 @@ def recalc_topic(topic_id):
     # try to load topic
     topics = db.session.execute(db.select(Topic).where(Topic.id == topic_id)).all()
     if len(topics) != 1:
-        print(
-            "❎❎❎ RECALC TOPIC %d FAILURE - Not exactly one topic found?" % topic_id
-        )
+        print("❎❎❎ RECALC TOPIC %d FAILURE - Not exactly one topic found?" % topic_id)
         return False
     topic = topics[0].Topic
 
     # try to load slots
-    slots = db.session.execute(
-        db.select(Slot).where(Slot.topic == topics[0].Topic.id)
-    ).all()
+    slots = db.session.execute(db.select(Slot).where(Slot.topic == topics[0].Topic.id)).all()
     if not len(slots):
         print("❎❎❎ RECALC TOPIC %d FAILURE - No slots found?" % topic_id)
         return False
@@ -603,9 +589,7 @@ def recalc_topic(topic_id):
                     if match.confirmed:
                         confirm_previous.append(match.id)
                     else:
-                        if (
-                            len(confirm_previous) + len(confirm_pending)
-                        ) < topic.max_users:
+                        if (len(confirm_previous) + len(confirm_pending)) < topic.max_users:
                             print(
                                 "✅✅ RECALC TOPIC %d: Mail user %d about slot %d"
                                 % (topic_id, match.user, slot_id)
@@ -769,7 +753,11 @@ def test_table():
             }
         )
     return render_template(
-        "table.html", messages=messages, titles=titles, Message=Message, data=data  # noqa: F821
+        "table.html",
+        messages=messages,
+        titles=titles,
+        Message=Message,  # noqa: F821
+        data=data,
     )
 
 
@@ -911,9 +899,7 @@ def calendar():
     titles = [("slot", "Slot")]
     safe_columns = []
     for day in days.keys():
-        titles.append(
-            (day, datetime.datetime.strptime(day, "%Y%m%d").strftime("%d.%m.%Y"))
-        )
+        titles.append((day, datetime.datetime.strptime(day, "%Y%m%d").strftime("%d.%m.%Y")))
         safe_columns.append(day)
 
     if app.debug and 0:
@@ -967,9 +953,7 @@ def send_mail(recipient, message):
             os.getenv("SMTP_USERNAME", "username@domain"),
             os.getenv("SMTP_PASSWORD", "password"),
         )
-        return server.sendmail(
-            os.getenv("SMTP_USERNAME", "username@domain"), recipient, message
-        )
+        return server.sendmail(os.getenv("SMTP_USERNAME", "username@domain"), recipient, message)
 
 
 def create_app(test_config=None, debug=False):
@@ -1167,9 +1151,7 @@ def create_app(test_config=None, debug=False):
                             slot = Slot()
                             slot.topic = topic
                             slot.start_time = int(
-                                datetime.datetime(
-                                    2026, 12, day, time, 30, 0
-                                ).timestamp()
+                                datetime.datetime(2026, 12, day, time, 30, 0).timestamp()
                             )
                             slot.duration = 1800
                             slot.creator = user.id
