@@ -8,7 +8,6 @@
 # locations and import the app module *after* those variables are set, so the
 # single create_app() call we make seeds a clean, isolated database.
 
-import base64
 import datetime
 import os
 import shutil
@@ -133,7 +132,7 @@ def _scenario(topic_id, future=True, n_users=3, day_offset=None):
         u = cm.User()
         u.nickname = f"t{n}-{i}"
         u.email = f"t{n}-{i}@example.com"
-        u.magic = base64.b64encode(os.urandom(16))
+        u.magic = cm.new_magic()  # URL-safe token so /s/<magic>/... routes parse
         u.create_time = now
         cm.db.session.add(u)
         cm.db.session.commit()
@@ -498,3 +497,175 @@ def test_multiple_slots_same_pass_confirms_each(app_ctx, email_capturer):
         assert s2_time not in msg, "earlier slot's email leaked the later slot's time"
     for msg in s2_mails:
         assert s1_time not in msg, "later slot's email leaked the earlier slot's time"
+
+
+# ---------------------------------------------------------------------------
+# Self-service (spec F6), .ics (F7), accept/decline + group size (F8)
+# ---------------------------------------------------------------------------
+def _user_for_match(match):
+    return cm.db.session.get(cm.User, match.user)
+
+
+def _magic_of(user):
+    # Normalize to str the same way the app does (legacy bytes tolerated).
+    magic = user.magic
+    if isinstance(magic, bytes):
+        magic = magic.decode("ascii")
+    return magic.strip()
+
+
+def _recalc_and_confirm(topic_id, slot):
+    """Drive the matching engine to the point where the slot's users are
+    confirmed and emailed (the state the self-service page operates on)."""
+    cm.recalc_topic(topic_id)
+    cm.db.session.commit()
+
+
+def test_self_service_status_renders(client, app_ctx):
+    topic = _new_topic("SelfServiceStatus")
+    slot, matches = _scenario(topic.id, n_users=3)
+    _recalc_and_confirm(topic.id, slot)
+    user = _user_for_match(matches[0])
+    magic = _magic_of(user)
+
+    r = client.get("/s/%s" % magic)
+    assert r.status_code == 200
+    body = r.data.decode("utf-8")
+    assert user.nickname in body
+    assert topic.topic in body
+    # The owner-only link is surfaced for saving.
+    assert "/s/%s" % magic in body
+
+
+def test_self_service_unknown_magic_redirects(client):
+    r = client.get("/s/definitely-not-a-real-magic", follow_redirects=False)
+    assert r.status_code == 302
+    assert r.headers["Location"].endswith("/")
+
+
+def test_self_service_accept_confirms(client, app_ctx):
+    topic = _new_topic("SelfServiceAccept")
+    # One pending user plus two others so the group is already confirmed by the
+    # engine; then reset one to pending and confirm it through self-service.
+    slot, matches = _scenario(topic.id, n_users=3)
+    _recalc_and_confirm(topic.id, slot)
+    target = matches[0]
+    user = _user_for_match(target)
+    magic = _magic_of(user)
+    # Force a pending state for exactly this match.
+    cm.db.session.query(cm.Match).filter(cm.Match.id == target.id).update(
+        {"confirmed": False, "confirm_time": None, "cancel_time": None}
+    )
+    cm.db.session.commit()
+
+    r = client.get("/s/%s/accept" % magic, follow_redirects=False)
+    assert r.status_code == 302
+    row = cm.db.session.get(cm.Match, target.id)
+    assert row.confirmed is True
+    assert row.confirm_time is not None
+
+
+def test_self_service_decline_dissolves_group_below_min(client, app_ctx, email_capturer):
+    topic = _new_topic("SelfServiceDissolve")
+    slot, matches = _scenario(topic.id, n_users=3)
+    _recalc_and_confirm(topic.id, slot)
+    email_capturer.clear()
+    leaver = _user_for_match(matches[0])
+    magic = _magic_of(leaver)
+
+    r = client.get("/s/%s/decline" % magic, follow_redirects=False)
+    assert r.status_code == 302
+
+    # The leaver is cancelled; the group dropped to 2 < min_users (3) so the
+    # other two are cancelled too (group dissolved) and notified.
+    rows = {cm.db.session.get(cm.Match, m.id) for m in matches}
+    assert all(r.cancel_time for r in rows)
+    # A cancellation email went out to the remaining members.
+    cancel_mails = [
+        (rec, msg)
+        for rec, msg in email_capturer
+        if rec != leaver.email and "cancelled" in msg.lower()
+    ]
+    assert cancel_mails, "expected cancellation notifications for the dissolved group"
+
+
+def test_self_service_decline_keeps_group_above_min(client, app_ctx, email_capturer):
+    topic = _new_topic("SelfServiceKeep", min_users=3, max_users=5)
+    slot, matches = _scenario(topic.id, n_users=5)
+    _recalc_and_confirm(topic.id, slot)
+    email_capturer.clear()
+    leaver = _user_for_match(matches[0])
+    magic = _magic_of(leaver)
+
+    r = client.get("/s/%s/decline" % magic, follow_redirects=False)
+    assert r.status_code == 302
+
+    # 4 remain, which is >= min_users, so the group survives: the leaver is
+    # cancelled but the other four are NOT.
+    leaver_row = cm.db.session.get(cm.Match, matches[0].id)
+    assert leaver_row.cancel_time
+    others = [cm.db.session.get(cm.Match, m.id) for m in matches[1:]]
+    assert all(not r.cancel_time for r in others), "group must stay when >= min_users remain"
+
+
+def test_self_service_calendar_ics(client, app_ctx):
+    topic = _new_topic("SelfServiceIcs")
+    slot, matches = _scenario(topic.id, n_users=3)
+    _recalc_and_confirm(topic.id, slot)
+    user = _user_for_match(matches[0])
+    magic = _magic_of(user)
+
+    r = client.get("/s/%s/calendar.ics" % magic)
+    assert r.status_code == 200
+    assert r.mimetype == "text/calendar"
+    body = r.data.decode("utf-8")
+    assert "BEGIN:VCALENDAR" in body
+    assert "BEGIN:VEVENT" in body
+    assert "TZID=Europe/Berlin" in body
+    assert topic.topic in body
+
+
+def test_mail_includes_self_service_link(client, app_ctx, email_capturer):
+    # The registration (topic) email should carry the owner-only link.
+    topic = _get_topic("Jealousy")
+    email_capturer.clear()
+    now = int(datetime.datetime.now().timestamp())
+    start = now + 9999  # a far-future slot, distinct from other tests
+    sysuser = _system_user()
+    for topic_id in (1, topic.id):
+        slot = cm.Slot()
+        slot.topic = topic_id
+        slot.start_time = start
+        slot.duration = 1800
+        slot.creator = sysuser.id
+        slot.create_time = now
+        cm.db.session.add(slot)
+    cm.db.session.commit()
+    target = (
+        cm.db.session.execute(
+            cm.db.select(cm.Slot).where(cm.Slot.topic == topic.id, cm.Slot.start_time == start)
+        )
+        .scalars()
+        .first()
+    )
+    r = client.post(
+        "/",
+        data={
+            "nickname": "link-test",
+            "email": "link-test@example.com",
+            "topic": str(topic.id),
+            _slot_name_for(target): "on",
+            "submit": "Submit",
+        },
+        follow_redirects=False,
+    )
+    assert r.status_code == 302
+    user = (
+        cm.db.session.execute(cm.db.select(cm.User).where(cm.User.nickname == "link-test"))
+        .scalars()
+        .first()
+    )
+    magic = _magic_of(user)
+    assert email_capturer, "expected a registration email"
+    message = email_capturer[0][1]
+    assert magic in message, "the owner-only self-service link must appear in the email"

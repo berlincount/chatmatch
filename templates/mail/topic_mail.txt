@@ -12,6 +12,11 @@ You've signed up for a conversation about "{{ topic.topic }}" for the following 
 As soon as at least {{ topic.min_users }} (max {{ topic.max_users }}) people have signed up for a conversation about this topic for one of the time above time slots we'll send you another message to confirm the conversation is happening!
 
 If nobody signs up for the same topic & time slot you won't receive further messages.
+{% if ss_url %}
+
+You can also track, confirm, or decline your conversations any time at:
+{{ ss_url }}
+(That link is yours alone — no password needed.){% endif %}
 {% if mail_footer %}
 
 {{ mail_footer }}{% endif %}

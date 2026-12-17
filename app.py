@@ -6,6 +6,7 @@ from collections import OrderedDict
 # from flask import Flask, render_template, send_from_directory, flash, session
 from flask import (
     Flask,
+    Response,
     render_template,
     send_from_directory,
     url_for,
@@ -84,6 +85,113 @@ def get_mail_footer():
     Returns "" when no identifier is configured so callers can omit the line."""
     ident = get_build_identifier()
     return "You are receiving this from ChatMatch (%s)." % ident if ident else ""
+
+
+# --- Self-service links (spec F6), calendar files (F7), accept/decline (F8) ---
+#
+# Each participant carries an opaque "magic" token (User.magic) that authorizes
+# a passwordless self-service link: the participant can open their status page,
+# confirm/decline their group, and download their .ics without logging in. The
+# token is random and only ever exposed to its owner (flash message, email, and
+# the URL of their own page), so it doubles as the calendar-URL token the spec
+# suggests for subscribing to a live calendar.
+
+
+def new_magic():
+    """Generate a fresh random magic token. Stored as a *string* so it can be
+    compared against / embedded in URLs without base64 bytes leaking in."""
+    return base64.urlsafe_b64encode(os.urandom(24)).decode("ascii").rstrip("=")
+
+
+def magic_to_str(value):
+    """Normalize a stored magic value (str or base64 bytes) to a clean str, so
+    existing rows written as bytes still work. Returns "" for None."""
+    if value is None:
+        return ""
+    if isinstance(value, bytes):
+        try:
+            value = value.decode("ascii")
+        except UnicodeDecodeError:
+            return value.hex()
+    return value.strip()
+
+
+def self_service_url(user):
+    """The owner-only self-service link for a user, derived from their magic
+    token. Returns "" when no token is set. Prefers an absolute URL (when a
+    SERVER_NAME is configured) so it reads well in emails, and falls back to a
+    relative path so it also works in tests that only push an app context."""
+    magic = magic_to_str(user.magic)
+    if not magic:
+        return ""
+    try:
+        if app.config.get("SERVER_NAME"):
+            return url_for("self_service", magic=magic, _external=True)
+        return url_for("self_service", magic=magic)
+    except Exception:
+        return "/s/%s" % magic
+
+
+def _berlin(dt):
+    """A tz-aware datetime in Europe/Berlin from a naive local one. We store and
+    compute times as naive local (Europe/Berlin) throughout, so we only need the
+    zone for the UTC offset used in the .ics file."""
+    try:
+        from zoneinfo import ZoneInfo
+
+        if dt.tzinfo is None:
+            return dt.replace(tzinfo=ZoneInfo("Europe/Berlin"))
+        return dt.astimezone(ZoneInfo("Europe/Berlin"))
+    except Exception:
+        return dt
+
+
+def build_ics(topic, slot, nicknames):
+    """Render a minimal VCALENDAR/VEVENT (UTF-8, Europe/Berlin) for a matched
+    group. Times use the app's local (Berlin) clock; the fixed VTIMEZONE block
+    defines the CET/CEST DST rules so calendar clients resolve them correctly."""
+    start = datetime.datetime.fromtimestamp(slot.start_time)
+    end = start + datetime.timedelta(seconds=slot.duration)
+    tzid = "Europe/Berlin"
+    ics_dt = "%Y%m%dT%H%M%S"
+    dtstamp = _berlin(datetime.datetime.now(datetime.timezone.utc)).strftime(ics_dt)
+    uid = "slot-%d-topic-%d@chatmatch" % (slot.id, topic.id)
+    lines = [
+        "BEGIN:VCALENDAR",
+        "VERSION:2.0",
+        "PRODID:-//ChatMatch//40C3//EN",
+        "CALSCALE:GREGORIAN",
+        "METHOD:PUBLISH",
+        "BEGIN:VTIMEZONE",
+        "TZID:%s" % tzid,
+        "BEGIN:STANDARD",
+        "DTSTART:19701025T030000",
+        "RRULE:FREQ=YEARLY;BYMONTH=10;BYDAY=-1SU",
+        "TZOFFSETFROM:+0200",
+        "TZOFFSETTO:+0100",
+        "TZNAME:CET",
+        "END:STANDARD",
+        "BEGIN:DAYLIGHT",
+        "DTSTART:19700329T020000",
+        "RRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=-1SU",
+        "TZOFFSETFROM:+0100",
+        "TZOFFSETTO:+0200",
+        "TZNAME:CEST",
+        "END:DAYLIGHT",
+        "END:VTIMEZONE",
+        "BEGIN:VEVENT",
+        "UID:%s" % uid,
+        "DTSTAMP:%sZ" % dtstamp,
+        "DTSTART;TZID=%s:%s" % (tzid, start.strftime(ics_dt)),
+        "DTEND;TZID=%s:%s" % (tzid, end.strftime(ics_dt)),
+        "SUMMARY:%s" % topic.topic,
+        "DESCRIPTION:%s at the assembly. Participants: %s" % (topic.topic, ", ".join(nicknames)),
+        "LOCATION:40C3 assembly (Relationship Geeks)",
+        "STATUS:CONFIRMED",
+        "END:VEVENT",
+        "END:VCALENDAR",
+    ]
+    return "\r\n".join(lines) + "\r\n"
 
 
 # Plain-text email templates live in templates/mail/ and are rendered with a
@@ -372,7 +480,7 @@ def index():
                 user = User()
                 user.nickname = formdict["nickname"]
                 user.email = formdict["email"]
-                user.magic = base64.b64encode(os.urandom(32))
+                user.magic = new_magic()
                 user.create_time = int(datetime.datetime.now().timestamp())
                 db.session.add(user)
                 db.session.commit()
@@ -502,10 +610,20 @@ def index():
         #    confirm_time: Mapped[int | None]
         #    cancel_time: Mapped[int | None]
 
-        flash(
-            "Form submitted! Thanks! You will get a confirmation email. Feel free to submit another form!",
-            "success",
-        )
+        ss_url = self_service_url(user)
+        if ss_url:
+            flash(
+                "Form submitted! Thanks! You will get a confirmation email. "
+                'Track, confirm, or decline your conversations any time at: <a href="%s">%s</a> '
+                "(this link is yours alone — save it!). You can also submit another form."
+                % (ss_url, ss_url),
+                "success",
+            )
+        else:
+            flash(
+                "Form submitted! Thanks! You will get a confirmation email. Feel free to submit another form!",
+                "success",
+            )
         send_topic_mail(user, topic)
 
         if recalc:
@@ -633,6 +751,7 @@ def send_topic_mail(user, topic):
         user=user,
         topic=topic,
         slot_lines=slot_lines,
+        ss_url=self_service_url(user),
         mail_footer=get_mail_footer(),
     )
 
@@ -681,18 +800,19 @@ def send_slot_mail(slot, topic, confirm_previous, confirm_pending):
         end_time.strftime("%H:%M"),
     )
 
-    body = render_mail(
-        "slot_mail.txt",
-        topic=topic,
-        timeslot=timeslot,
-        nicknames=nicknames,
-        mail_footer=get_mail_footer(),
-    )
-
     for user, match in users:
         if match.id in confirm_pending and not match.confirmed:
-            # The To: header is per-recipient, so it's added to the shared body
-            # here rather than in the template.
+            # Both the To: header and the self-service link are per-recipient
+            # (each user's link carries their own magic), so the body is
+            # rendered once per recipient here.
+            body = render_mail(
+                "slot_mail.txt",
+                topic=topic,
+                timeslot=timeslot,
+                nicknames=nicknames,
+                ss_url=self_service_url(user),
+                mail_footer=get_mail_footer(),
+            )
             message = "To: %s <%s>\n" % (user.nickname, user.email) + body
             if app.debug:
                 print("RECIPIENT")
@@ -712,6 +832,217 @@ def send_slot_mail(slot, topic, confirm_previous, confirm_pending):
                     }
                 )
     db.session.commit()
+
+
+def _user_by_magic(magic):
+    """Find a user by their magic token, tolerating values stored as bytes
+    (legacy rows) or str (new rows). Returns None when no match."""
+    if not magic:
+        return None
+    rows = db.session.execute(db.select(User)).all()
+    for row in rows:
+        if magic_to_str(row.User.magic) == magic:
+            return row.User
+    return None
+
+
+def _user_matches(user_id):
+    """All of a user's matches, each augmented with its slot, topic, the group's
+    active member nicknames, and the active member count."""
+    now = int(datetime.datetime.now().timestamp())
+    rows = db.session.execute(
+        db.select(Match, Slot, Topic)
+        .where(Match.slot == Slot.id)
+        .where(Slot.topic == Topic.id)
+        .where(Match.user == user_id)
+        .order_by(Slot.start_time)
+    ).all()
+    result = []
+    for match, slot, topic in rows:
+        group = (
+            db.session.execute(
+                db.select(User.nickname)
+                .where(Match.user == User.id)
+                .where(Match.slot == slot.id)
+                .where(Match.cancel_time.is_(None))
+                .order_by(User.nickname)
+            )
+            .scalars()
+            .all()
+        )
+        start = datetime.datetime.fromtimestamp(slot.start_time)
+        end = start + datetime.timedelta(seconds=slot.duration)
+        result.append(
+            {
+                "match": match,
+                "slot": slot,
+                "topic": topic,
+                "start": start,
+                "end": end,
+                "timeslot": "%s-%s" % (start.strftime("%d.%m.%Y %H:%M"), end.strftime("%H:%M")),
+                "nicknames": group,
+                "group_size": len(group),
+                "confirmed": bool(match.confirmed) and not match.cancel_time,
+                "cancelled": bool(match.cancel_time),
+                "expired": slot.start_time <= now,
+            }
+        )
+    return result
+
+
+def self_service(magic):
+    user = _user_by_magic(magic)
+    if not user:
+        flash("This link doesn't look right (unknown magic token).", "warning")
+        return redirect(url_for("index"))
+    entries = _user_matches(user.id)
+    return render_template("self_service.html", user=user, entries=entries, magic=magic)
+
+
+def self_service_accept(magic):
+    user = _user_by_magic(magic)
+    if not user:
+        flash("This link doesn't look right (unknown magic token).", "warning")
+        return redirect(url_for("index"))
+    now = int(datetime.datetime.now().timestamp())
+    confirmed = 0
+    for entry in _user_matches(user.id):
+        if entry["match"].slot is None or entry["cancelled"] or entry["expired"]:
+            continue
+        if not entry["match"].confirmed:
+            db.session.query(Match).filter(Match.id == entry["match"].id).update(
+                {
+                    "confirmed": True,
+                    "confirm_time": now,
+                    "edit_time": now,
+                    "cancel_time": None,
+                }
+            )
+            confirmed += 1
+    db.session.commit()
+    if confirmed:
+        flash("Confirmed! Your conversation is locked in.", "success")
+    else:
+        flash("Nothing new to confirm — you're already confirmed (or the slot passed).", "info")
+    return redirect(url_for("self_service", magic=magic))
+
+
+def self_service_decline(magic):
+    user = _user_by_magic(magic)
+    if not user:
+        flash("This link doesn't look right (unknown magic token).", "warning")
+        return redirect(url_for("index"))
+    now = int(datetime.datetime.now().timestamp())
+    # Mark all of the user's still-active matches as cancelled, remembering the
+    # affected slots so we can evaluate each group's size afterwards.
+    affected = []
+    for entry in _user_matches(user.id):
+        if not entry["cancelled"] and not entry["expired"]:
+            db.session.query(Match).filter(Match.id == entry["match"].id).update(
+                {
+                    "confirmed": False,
+                    "edit_time": now,
+                    "cancel_time": now,
+                }
+            )
+            affected.append(entry)
+    db.session.commit()
+
+    if affected:
+        # Evaluate each affected group (F8): it stays while >= min_users members
+        # remain active; otherwise it dissolves and its (now cancelled) members
+        # are notified. We gather the active members *before* cancelling them,
+        # so the notification still has someone to address.
+        dissolved = {}
+        for entry in affected:
+            slot = entry["slot"]
+            topic = entry["topic"]
+            if slot.id in dissolved:
+                continue
+            active = (
+                db.session.execute(
+                    db.select(Match).where(Match.slot == slot.id).where(Match.cancel_time.is_(None))
+                )
+                .scalars()
+                .all()
+            )
+            if len(active) < topic.min_users:
+                dissolved[slot.id] = (topic, slot, active)
+        for _slot_id, (topic, slot, active) in dissolved.items():
+            for m in active:
+                db.session.query(Match).filter(Match.id == m.id).update(
+                    {
+                        "confirmed": False,
+                        "edit_time": now,
+                        "cancel_time": now,
+                    }
+                )
+            _notify_group_dissolved(topic, slot, active, now)
+        db.session.commit()
+        # Return remaining (unexpired) availabilities to the pool by re-matching.
+        for topic_id in dict.fromkeys(e["topic"].id for e in affected):
+            recalc_topic(topic_id)
+        db.session.commit()
+        flash("Your selection was declined.", "success")
+    else:
+        flash("Nothing to decline — you're already declined or the slot passed.", "info")
+    return redirect(url_for("self_service", magic=magic))
+
+
+def _notify_group_dissolved(topic, slot, active, now):
+    """Email every member of a dissolved group that the meeting is off
+    (spec F8 / F10 group-failure messaging). `active` holds the group's member
+    Match rows, gathered *before* they were marked cancelled."""
+    if not topic or not slot:
+        return
+    start = datetime.datetime.fromtimestamp(slot.start_time)
+    end = start + datetime.timedelta(seconds=slot.duration)
+    timeslot = "%s-%s" % (start.strftime("%d.%m.%Y %H:%M"), end.strftime("%H:%M"))
+    if app.debug:
+        print("GROUP DISSOLVED: topic=%s slot=%s members=%d" % (topic.topic, slot.id, len(active)))
+    for m in active:
+        user = db.session.get(User, m.user)
+        if not user:
+            continue
+        message = render_mail(
+            "group_cancelled_mail.txt",
+            user=user,
+            topic=topic,
+            timeslot=timeslot,
+            ss_url=self_service_url(user),
+            mail_footer=get_mail_footer(),
+        )
+        message = "To: %s <%s>\n" % (user.nickname, user.email) + message
+        if app.debug:
+            print("RECIPIENT")
+            print(user.email)
+            print("STARTMESSAGE")
+            print(message)
+            print("ENDMESSAGE")
+        else:
+            send_mail(user.email, message)
+
+
+def self_service_calendar(magic):
+    user = _user_by_magic(magic)
+    if not user:
+        flash("This link doesn't look right (unknown magic token).", "warning")
+        return redirect(url_for("index"))
+    # Download the .ics for the user's earliest confirmed (else active) match.
+    entries = [e for e in _user_matches(user.id) if e["confirmed"]]
+    if not entries:
+        entries = [e for e in _user_matches(user.id) if not e["cancelled"]]
+    if not entries:
+        flash("You have no conversation to add to your calendar yet.", "info")
+        return redirect(url_for("self_service", magic=magic))
+    entry = entries[0]
+    body = build_ics(entry["topic"], entry["slot"], entry["nicknames"])
+    filename = "chatmatch-%d.ics" % entry["slot"].id
+    return Response(
+        body,
+        mimetype="text/calendar",
+        headers={"Content-Disposition": 'attachment; filename="%s"' % filename},
+    )
 
 
 def register():
@@ -1010,6 +1341,16 @@ def create_app(test_config=None, debug=False):
 
     app.add_url_rule("/", "index", index, methods=["GET", "POST"])
     app.add_url_rule("/recalc_all_topics", "recalc_all_topics", recalc_all_topics)
+    app.add_url_rule("/s/<magic>", "self_service", self_service, methods=["GET"])
+    app.add_url_rule(
+        "/s/<magic>/accept", "self_service_accept", self_service_accept, methods=["GET", "POST"]
+    )
+    app.add_url_rule(
+        "/s/<magic>/decline", "self_service_decline", self_service_decline, methods=["GET", "POST"]
+    )
+    app.add_url_rule(
+        "/s/<magic>/calendar.ics", "self_service_calendar", self_service_calendar, methods=["GET"]
+    )
     # app.add_url_rule("/register", "register", register, methods=["GET", "POST"])
     # app.add_url_rule("/table", "test_table", test_table)
     # app.add_url_rule("/table/<int:message_id>/view", "view_message", view_message)

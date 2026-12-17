@@ -13,6 +13,12 @@ You will be meeting with the following list of people at the Relationship Geeks 
 {{ nickname }}
 {% endfor %}
 Have a lot of fun!
+{% if ss_url %}
+
+Please confirm or decline by opening your personal link (no password needed):
+{{ ss_url }}
+
+You can also download the calendar file for this conversation from there.{% endif %}
 {% if mail_footer %}
 
 {{ mail_footer }}{% endif %}
