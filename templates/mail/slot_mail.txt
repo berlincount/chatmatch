@@ -1,0 +1,18 @@
+From: Relationship Geeks Matching Service
+Subject: Conversation matched!
+
+Hi Relationship Geek!
+
+You've signed up for a conversation about "{{ topic.topic }}", and we've found matches!
+
+Timeslot: {{ timeslot }}
+
+You will be meeting with the following list of people at the Relationship Geeks assembly - if there is no space at the assembly please find one yourselves.
+
+{% for nickname in nicknames %}
+{{ nickname }}
+{% endfor %}
+Have a lot of fun!
+{% if mail_footer %}
+
+{{ mail_footer }}{% endif %}

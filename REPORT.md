@@ -1,6 +1,6 @@
 # ChatMatch — Project Status Report
 
-**Date:** 28 Oct 2026 · **Audience:** project owner / PM (you wrote `spec.md`, so this maps directly onto it) · **Scope:** where the current code stands versus the spec. Technical internals are translated to plain language; a short glossary is at the end.
+**First drafted:** 28 Oct 2026 · **Last updated:** 17 Dec 2026 · **Audience:** project owner / PM (you wrote `spec.md`, so this maps directly onto it) · **Scope:** where the current code stands versus the spec. Technical internals are translated to plain language; a short glossary is at the end.
 
 ---
 
@@ -35,7 +35,7 @@ It runs as a small container (Docker) and stores data in a lightweight file data
 | F2 | One topic per registration from a fixed list | ✅ Done | 6 real topics are pre-loaded (e.g. "Poly with (planned) kids", "Jealousy", "Cohabitation"…) plus a hidden "Default". One topic per form, as specified. |
 | F3 | Availability selection (per-day tabs + "select all" suggested) | 🟡 Partial | Works as one checkbox table across all four days for the chosen topic — usable, but **not** the per-day tabs / select-all you proposed, so it's less comfortable with many slots. The available-time list is also pinned to a default topic internally (harmless today because every topic shows the same times). |
 | F4 | Auto-match groups of 3–5; overflow into next slot | 🟡 Partial | "Group starts at 3, fills to 5 first-come-first-served" **works**. **Missing:** your rule that a *seventh/further* person at the same slot should spawn a new group at the next slot. Currently any person beyond five simply **waits indefinitely** and only matches if someone later cancels. Past meeting times are (correctly) never matched. |
-| F5 | Email with topic, time, nicknames + confirm/cancel | 🟡 Partial | A plain-text email goes out on match with the topic, one meeting time, and all group nicknames. **Missing:** no accept/decline link in the mail, no calendar attachment, only *one* slot shown, and the meeting **place is only loosely referenced** ("at the assembly") with no concrete room/address. |
+| F5 | Email with topic, time, nicknames + confirm/cancel | 🟡 Partial | A plain-text email goes out on match with the topic, one meeting time, and all group nicknames (now a reviewable **Jinja template** in `templates/mail/`). **Missing:** no accept/decline link in the mail, no calendar attachment, only *one* slot shown, and the meeting **place is only loosely referenced** ("at the assembly") with no concrete room/address. |
 | F6 | Self-service links (optional fallback) | ❌ Not started | Marked optional in your spec, so acceptable to defer. Each person *does* get a private key generated, but there's no self-service page using it — so there's currently **no easy way to see status or cancel** apart from re-submitting the whole form with the same nickname and email. |
 | F7 | Calendar (.ics) file / subscription link | ❌ Not started | **No calendar file is produced at all.** Participants have no way to add the meeting to their phone/work calendar — only to read the email. This was your suggested "subscribe by URL" idea too; it isn't implemented. |
 | F8 | Cancellation & group-size handling (keep ≥3, cancel <3, return pool) | 🟡 Partial | A confirmed group **stays** active while three or more remain — and a confirmed match is never re-sent. **Missing:** when a group drops below three there is **no automatic "your meeting is cancelled" notice**, and leftover availability is only re-considered if someone submits again — there is no continuous automatic re-matching in the background. |
@@ -51,7 +51,8 @@ It runs as a small container (Docker) and stores data in a lightweight file data
 - End-to-end flow is demonstrable locally: sign up → auto-match → email fires once three gather.
 - A built-in **"debug" mode suppresses emails**, so the whole app can be tested on a machine with no mail server configured.
 - **Privacy requirement fully met.**
-- Reproducible build: every commit to `main` automatically builds and publishes a container image (to GitHub's registry), so packaging is reliable and repeatable.
+- Reproducible, **self-identifying** build: every commit to `main` automatically builds and publishes a container image (to GitHub's registry). The image also **stamps its own build identity** — the commit id plus a "dirty" marker when there are uncommitted changes — detected at build time from the source's git history, and a plain local `docker build .` produces the same stamped result with no extra arguments. That identifier (plus an optional env-provided postfix) is shown in **every webpage and email footer**, making it trivial to tell which build is running in production.
+- **Automated tests and templated mail**: a pytest suite (15 tests) covers the matching engine, registration flow, and the email footers, and CI runs it before publishing. Outgoing emails are now **Jinja templates** (`templates/mail/`) rather than hand-joined strings, so the message wording is easy to review and change without touching code logic.
 
 ---
 
@@ -60,9 +61,9 @@ It runs as a small container (Docker) and stores data in a lightweight file data
 1. **The schedule is hard-coded for 27–30 Dec 2026 (40C3) — correct for the next event, but a code change for every one after.** It was originally written for 39C3 / 27–30 Dec 2025 and has been updated to 2026; past windows are deliberately ignored, so once 2026-12-30 has passed the app will form zero matches until the dates are changed again. *(b)* Should dates/times be editable configuration instead of baked into code? — this decides whether each new event is a one-line setting or a code change + rebuild.
 2. **The participant experience has no confirm/decline and no calendar.** Even when matches *do* form, people can't accept via a link and get no .ics to put in their calendars — two of the things you explicitly asked for (F5, F7). This is the biggest remaining user-facing gap.
 3. **Overflow beyond five is unhandled.** More than five people wanting one slot leaves the extras unmatched forever (they never spill to the next slot). Decide: implement the "next available slot" rule from your spec, or consciously accept a hard cap of one group per slot.
-4. **Timezone relies on the server clock.** All times are only correct if the machine hosting the app is set to **Europe/Berlin**. If it's hosted elsewhere, emails and meeting times shift and "past/future" logic misbehaves. Also note: the repo defines how to *build* the image but not *where/what actually runs it* — worth confirming the hosting so we can pin the timezone correctly.
+4. **Timezone relies on the machine's clock — at both run time *and* build time.** All times are only correct if the machine is set to **Europe/Berlin**, and this now matters in two places: the running service (meeting "past/future" logic), and **any machine that renders an email** — times in the mail are computed from the server's local timezone. So the Docker image should be built with `TZ=Europe/Berlin` (or run on a Berlin-timezone host). Also note: the repo defines how to *build* the image but not *where/what actually runs it* — worth confirming the hosting so we can pin the timezone correctly.
 5. **A powerful endpoint that mass-emails.** There is a web address that forces a re-match of **everyone** and mass-emails them. It is now protected by an `Authorization` header that must equal the `CHATMATCH_RECALC_SECRET` environment value (constant-time comparison, 401 when the secret is unset) and is intended to be triggered from a cronjob via `curl`. It's also the only "organizer tool" — because no real admin view exists yet. Ideally we still build a simple organizer dashboard (view groups, safely re-match).
-6. **Nothing guards the matching logic.** There are no automated tests, and CI publishes an image on every push with no test step. For a time-critical event that's a reliability risk: a careless change could break matching without anything catching it. *(Addressed: a pytest suite now covers the matching engine and registration flow, and CI runs it before publishing images — see §6.6.)*
+6. **Nothing guards the matching logic.** There are no automated tests, and CI publishes an image on every push with no test step. For a time-critical event that's a reliability risk: a careless change could break matching without anything catching it. *(Addressed: a pytest suite (15 tests) now covers the matching engine, registration flow, and email footers, and CI runs it before publishing images — see §6.6.)*
 7. **Scale ceiling is fine but single-box.** Good for ≤200 on one instance; the database does not tolerate many machines writing at once, so keep it single-instance (or we add safeguards if you expect more).
 
 ---
@@ -74,7 +75,7 @@ It runs as a small container (Docker) and stores data in a lightweight file data
 3. **Lock down operations:** password-protect (or properly build) the organizer/re-match function; confirm hosting + Berlin timezone.
 4. **Decide and implement the overflow rule** for >5 people on one slot (or document the cap).
 5. **Add a self-service page** (uses the existing per-person key) for status, cancel, and calendar download — makes cancellation robust without depending on people re-filling the form. *(Your optional F6)*
-6. **~~Add a small automated test around the matching logic + a CI test step~~ — done.** A pytest suite (`tests/`, 10 tests) now covers the matching engine, registration flow, and endpoints (including the recalc-secret auth), and CI runs it in a `test` job that gates the Docker `build` job (`needs: test`) so no image is published while tests fail.
+6. **~~Add a small automated test around the matching logic + a CI test step~~ — done.** A pytest suite (`tests/`, 15 tests) now covers the matching engine, registration flow, and endpoints (including the recalc-secret auth, the email build-identifier footers, and a multi-slot regression guard), and CI runs it in a `test` job that gates the Docker `build` job (`needs: test`) so no image is published while tests fail.
 7. **Group-failure messaging** (F10) and the below-minimum "your meeting was cancelled" notice (F8) once the above are in place.
 
 ---
@@ -85,5 +86,7 @@ It runs as a small container (Docker) and stores data in a lightweight file data
 - **.ics / calendar subscription:** a standard file/link that lets a phone or work calendar add (or keep in sync) an event automatically.
 - **SMTP / mail server:** the service the app hands emails to for delivery; must be configured with real credentials before actual emails will send.
 - **CI / GitHub Actions:** the automated pipeline that builds and publishes the container image on every change to `main`.
+- **Build identifier / "dirty" marker:** a short stamp (commit id, plus a "dirty" suffix if the source had uncommitted changes) baked into the image at build time and shown in page/email footers — a quick way to verify which build is live.
+- **pytest:** the Python test framework; the project's automated test suite runs it in CI before any image is published.
 
-*Prepared from a direct review of the current code against `spec.md`; no code was changed by this report.*
+*First prepared from a direct review of the code against `spec.md`; updated 17 Dec 2026 to reflect the test suite, self-identifying builds, and templated emails.*
