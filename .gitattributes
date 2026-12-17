@@ -1,0 +1,6 @@
+# Auto-detect text files and normalize to LF
+* text=auto eol=lf
+# Mark binary files to prevent line ending changes
+*.png binary
+*.jpg binary
+*.exe binary
