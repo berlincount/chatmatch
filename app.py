@@ -76,7 +76,7 @@ def get_build_identifier():
         parts.append(commit + ("-dirty" if dirty else ""))
     if suffix:
         parts.append(suffix)
-    return " ".join(parts)
+    return "".join(parts)
 
 
 def get_mail_footer():
