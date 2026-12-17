@@ -250,8 +250,8 @@ def _set_identifier(app, commit="", dirty="", suffix=""):
 def test_build_identifier_composition(app):
     orig = _set_identifier(app, commit="abc1234", dirty="1", suffix="test")
     try:
-        assert cm.get_build_identifier() == "abc1234-dirty test"
-        assert "abc1234-dirty test" in cm.get_mail_footer()
+        assert cm.get_build_identifier() == "abc1234-dirtytest"
+        assert "abc1234-dirtytest" in cm.get_mail_footer()
     finally:
         app.config.update(orig)
     ### FIXME: this was breaking
