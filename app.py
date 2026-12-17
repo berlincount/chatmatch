@@ -7,7 +7,6 @@ from collections import OrderedDict
 from flask import (
     Flask,
     render_template,
-    request,
     send_from_directory,
     url_for,
     flash,
@@ -19,7 +18,15 @@ import flask_bootstrap
 from flask_sqlalchemy import SQLAlchemy
 from flask_session import Session
 from flask_wtf import FlaskForm, CSRFProtect
-from wtforms.fields import *
+from wtforms.fields import (
+    BooleanField,
+    EmailField,
+    PasswordField,
+    SelectField,
+    SelectMultipleField,
+    StringField,
+    SubmitField,
+)
 from wtforms.widgets import html_params
 from wtforms.validators import DataRequired, Length
 from sqlalchemy import ForeignKey, UniqueConstraint, func
@@ -57,7 +64,11 @@ def get_build_identifier():
     global app
     commit = (app.config.get("COMMIT_ID") or "").strip()
     dirty = (app.config.get("COMMIT_DIRTY") or "").strip().lower() in {
-        "1", "true", "yes", "y", "dirty",
+        "1",
+        "true",
+        "yes",
+        "y",
+        "dirty",
     }
     suffix = (app.config.get("CHATMATCH_VERSION_SUFFIX") or "").strip()
     parts = []
@@ -86,9 +97,7 @@ def _mail_environment():
     if _MAIL_ENV is None:
         _MAIL_ENV = Environment(
             loader=FileSystemLoader(
-                os.path.join(
-                    os.path.dirname(os.path.abspath(__file__)), "templates", "mail"
-                )
+                os.path.join(os.path.dirname(os.path.abspath(__file__)), "templates", "mail")
             ),
             trim_blocks=True,
             lstrip_blocks=True,
@@ -210,9 +219,7 @@ class HelloForm(FlaskForm):
 @lru_cache(maxsize=16)
 def fetch_topics():
     global db
-    topics = db.session.execute(
-        db.select(Topic).where(Topic.hidden == False).order_by(Topic.id)
-    )
+    topics = db.session.execute(db.select(Topic).where(Topic.hidden.is_(False)).order_by(Topic.id))
 
     choices = []
     for row in topics:
@@ -231,17 +238,13 @@ def fetch_slots(topic_id):
     # collect data for calendar view
     days = dict()
     slots = dict()
-    topic = Topic()
     for row in slot_rows:
-        # this will override the higher scope variable all of the time
-        topic = row.Topic
-
         now = datetime.datetime.now()
         start_time = datetime.datetime.fromtimestamp(row.Slot.start_time)
         end_time = start_time + datetime.timedelta(seconds=row.Slot.duration)
         day = start_time.strftime("%Y%m%d")
 
-        if not day in days:
+        if day not in days:
             days[day] = dict()
         slot = "%s-%s" % (start_time.strftime("%H:%M"), end_time.strftime("%H:%M"))
         if slot not in slots:
@@ -264,9 +267,7 @@ def fetch_slots(topic_id):
     # row headings
     titles = [("slot", "Slot")]
     for day in days.keys():
-        titles.append(
-            (day, datetime.datetime.strptime(day, "%Y%m%d").strftime("%d.%m."))
-        )
+        titles.append((day, datetime.datetime.strptime(day, "%Y%m%d").strftime("%d.%m.")))
 
     # convert to choices structure
     choices = [(titles, "titles")]
@@ -291,7 +292,7 @@ def index():
         ]
         titles = None
         body = None
-        for values, label, checked, render_kw in field.iter_choices():
+        for values, label, _, _ in field.iter_choices():
             if not titles and label == "titles":
                 titles = values
                 html.append('<thead class="thead-dark">\n <tr>\n')
@@ -318,9 +319,7 @@ def index():
                             if "disabled" in kwargs:
                                 del kwargs["disabled"]
                         options = dict(kwargs, name=choice_id, id=choice_id)
-                        html.append(
-                            "  <td><input %s /></td>\n" % html_params(**options)
-                        )
+                        html.append("  <td><input %s /></td>\n" % html_params(**options))
                     else:
                         html.append("  <td></td>\n")
 
@@ -414,9 +413,7 @@ def index():
         topic = topics[0].Topic
 
         # try to load user's slots
-        matches = db.session.execute(
-            db.select(Match).where(Match.user == user.id)
-        ).all()
+        matches = db.session.execute(db.select(Match).where(Match.user == user.id)).all()
         matchslots = dict()
         for row in matches:
             matchslots[row.Match.slot] = row.Match
@@ -471,9 +468,7 @@ def index():
 
             elif row.Slot.id in matchslots.keys():
                 print("✅ CANCEL MATCH %s" % slotname)
-                db.session.query(Match).filter(
-                    Match.id == matchslots[row.Slot.id].id
-                ).update(
+                db.session.query(Match).filter(Match.id == matchslots[row.Slot.id].id).update(
                     {
                         "confirmed": False,
                         "edit_time": int(datetime.datetime.now().timestamp()),
@@ -527,9 +522,7 @@ def recalc_all_topics():
     if not expected or not hmac.compare_digest(provided.encode(), expected.encode()):
         return jsonify({"error": "unauthorized"}), 401
 
-    topics = db.session.execute(
-        db.select(Topic).where(Topic.hidden == False).order_by(Topic.id)
-    )
+    topics = db.session.execute(db.select(Topic).where(Topic.hidden.is_(False)).order_by(Topic.id))
     results = dict()
     for row in topics:
         results[row.Topic.id] = recalc_topic(row.Topic.id)
@@ -545,16 +538,12 @@ def recalc_topic(topic_id):
     # try to load topic
     topics = db.session.execute(db.select(Topic).where(Topic.id == topic_id)).all()
     if len(topics) != 1:
-        print(
-            "❎❎❎ RECALC TOPIC %d FAILURE - Not exactly one topic found?" % topic_id
-        )
+        print("❎❎❎ RECALC TOPIC %d FAILURE - Not exactly one topic found?" % topic_id)
         return False
     topic = topics[0].Topic
 
     # try to load slots
-    slots = db.session.execute(
-        db.select(Slot).where(Slot.topic == topics[0].Topic.id)
-    ).all()
+    slots = db.session.execute(db.select(Slot).where(Slot.topic == topics[0].Topic.id)).all()
     if not len(slots):
         print("❎❎❎ RECALC TOPIC %d FAILURE - No slots found?" % topic_id)
         return False
@@ -600,9 +589,7 @@ def recalc_topic(topic_id):
                     if match.confirmed:
                         confirm_previous.append(match.id)
                     else:
-                        if (
-                            len(confirm_previous) + len(confirm_pending)
-                        ) < topic.max_users:
+                        if (len(confirm_previous) + len(confirm_pending)) < topic.max_users:
                             print(
                                 "✅✅ RECALC TOPIC %d: Mail user %d about slot %d"
                                 % (topic_id, match.user, slot_id)
@@ -728,7 +715,9 @@ def send_slot_mail(slot, topic, confirm_previous, confirm_pending):
 
 
 def register():
-    form = UserForm()
+    # UserForm is intentionally left undefined (dormant bootstrap-flask demo,
+    # route is commented out); ruff can't see it past the star-import era.
+    form = UserForm()  # noqa: F821
     if form.validate_on_submit():
         flash("Form validated!")
         return redirect(url_for("index"))
@@ -739,8 +728,9 @@ def register():
 
 
 def test_table():
+    # Message is a dormant demo model (no table defined; route commented out).
     page = request.args.get("page", 1, type=int)
-    pagination = Message.query.paginate(page=page, per_page=10)
+    pagination = Message.query.paginate(page=page, per_page=10)  # noqa: F821
     messages = pagination.items
     titles = [
         ("id", "#"),
@@ -763,12 +753,16 @@ def test_table():
             }
         )
     return render_template(
-        "table.html", messages=messages, titles=titles, Message=Message, data=data
+        "table.html",
+        messages=messages,
+        titles=titles,
+        Message=Message,  # noqa: F821
+        data=data,
     )
 
 
 def view_message(message_id):
-    message = Message.query.get(message_id)
+    message = Message.query.get(message_id)  # noqa: F821
     if message:
         return f'Viewing {message_id} with text "{message.text}". Return to <a href="/table">table</a>.'
     return f'Could not view message {message_id} as it does not exist. Return to <a href="/table">table</a>.'
@@ -783,7 +777,7 @@ def slot_form(slot_id):
 
 def edit_message(message_id):
     global db
-    message = Message.query.get(message_id)
+    message = Message.query.get(message_id)  # noqa: F821
     if message:
         message.draft = not message.draft
         db.session.commit()
@@ -793,7 +787,7 @@ def edit_message(message_id):
 
 def delete_message(message_id):
     global db
-    message = Message.query.get(message_id)
+    message = Message.query.get(message_id)  # noqa: F821
     if message:
         db.session.delete(message)
         db.session.commit()
@@ -877,7 +871,7 @@ def calendar():
             pprint.pp(end_time)
             pprint.pp(day)
 
-        if not day in days:
+        if day not in days:
             days[day] = dict()
         slot = "%s-%s" % (start_time.strftime("%H:%M"), end_time.strftime("%H:%M"))
         if slot not in slots:
@@ -905,9 +899,7 @@ def calendar():
     titles = [("slot", "Slot")]
     safe_columns = []
     for day in days.keys():
-        titles.append(
-            (day, datetime.datetime.strptime(day, "%Y%m%d").strftime("%d.%m.%Y"))
-        )
+        titles.append((day, datetime.datetime.strptime(day, "%Y%m%d").strftime("%d.%m.%Y")))
         safe_columns.append(day)
 
     if app.debug and 0:
@@ -961,9 +953,7 @@ def send_mail(recipient, message):
             os.getenv("SMTP_USERNAME", "username@domain"),
             os.getenv("SMTP_PASSWORD", "password"),
         )
-        return server.sendmail(
-            os.getenv("SMTP_USERNAME", "username@domain"), recipient, message
-        )
+        return server.sendmail(os.getenv("SMTP_USERNAME", "username@domain"), recipient, message)
 
 
 def create_app(test_config=None, debug=False):
@@ -1015,7 +1005,7 @@ def create_app(test_config=None, debug=False):
     app.jinja_env.globals.update(
         get_config=get_config, list_themes=list_themes, build_identifier=get_build_identifier
     )
-    csrf = CSRFProtect(app)
+    CSRFProtect(app)  # enables CSRF protection app-wide; the instance is not referenced elsewhere
     session = Session(app)
 
     app.add_url_rule("/", "index", index, methods=["GET", "POST"])
@@ -1161,9 +1151,7 @@ def create_app(test_config=None, debug=False):
                             slot = Slot()
                             slot.topic = topic
                             slot.start_time = int(
-                                datetime.datetime(
-                                    2026, 12, day, time, 30, 0
-                                ).timestamp()
+                                datetime.datetime(2026, 12, day, time, 30, 0).timestamp()
                             )
                             slot.duration = 1800
                             slot.creator = user.id
