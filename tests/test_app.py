@@ -669,3 +669,20 @@ def test_mail_includes_self_service_link(client, app_ctx, email_capturer):
     assert email_capturer, "expected a registration email"
     message = email_capturer[0][1]
     assert magic in message, "the owner-only self-service link must appear in the email"
+
+
+def test_encode_mail_utf8_round_trips():
+    # Non-ASCII (em-dash, accented nickname) must survive without the old
+    # UnicodeEncodeError from smtplib's .encode("ascii"); recipients should get
+    # a declared UTF-8 body that decodes back to the original text.
+    body = "To: M\u00e9l\u00e9 <m\u00e9l\u00e9@example.com>\nHi — see you \u2014 em-dash intact"
+    out = cm.encode_mail(body)
+    assert isinstance(out, bytes)
+    assert out.startswith(b"Content-Type: text/plain; charset=utf-8\n\n")
+    assert body in out.decode("utf-8")
+
+
+def test_encode_mail_bytes_pass_through():
+    # Already-encoded input (e.g. a prebuilt MIME message) is returned as-is.
+    data = b"plain ascii body"
+    assert cm.encode_mail(data) is data

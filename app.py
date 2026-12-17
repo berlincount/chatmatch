@@ -996,8 +996,19 @@ def favicon():
     return send_from_directory("static", "favicon.ico")
 
 
+def encode_mail(message):
+    """Prepare a mail body for smtplib: declare UTF-8 and return encoded bytes.
+    smtplib.SMTP.sendmail() would otherwise call .encode("ascii") on a str
+    body and raise on any non-ASCII char (em-dashes, accented nicknames, …).
+    Already-bytes input is returned unchanged."""
+    if isinstance(message, str):
+        message = ("Content-Type: text/plain; charset=utf-8\n\n" + message).encode("utf-8")
+    return message
+
+
 def send_mail(recipient, message):
     print("SENDING MAIL TO %s" % recipient)
+    message = encode_mail(message)
     context = ssl.create_default_context()
     with smtplib.SMTP_SSL(
         os.getenv("SMTP_SERVER", "localhost"),
