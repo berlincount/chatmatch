@@ -1,5 +1,5 @@
-FROM ghcr.io/astral-sh/uv:0.9.18 AS uv
-FROM python:3.14-slim-bookworm
+FROM ghcr.io/astral-sh/uv:0.13.16 AS uv
+FROM python:3.15-slim-bookworm
 WORKDIR /app
 RUN apt-get update && apt-get install -y binutils procps && apt-get clean
 RUN --mount=from=uv,source=/uv,target=./uv ./uv venv /opt/venv

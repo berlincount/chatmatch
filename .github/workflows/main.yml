@@ -20,7 +20,7 @@ jobs:
     - name: Set up UV
       uses: astral-sh/setup-uv@v7
       with:
-        version: "0.9.18"
+        version: "0.13.16"
     - name: Install dependencies
       run: uv sync
     - name: Run tests
@@ -38,7 +38,7 @@ jobs:
     - name: Set up UV
       uses: astral-sh/setup-uv@v7
       with:
-        version: "0.9.18"
+        version: "0.13.16"
 
     - name: Set up Docker Buildx
       uses: docker/setup-buildx-action@v3
