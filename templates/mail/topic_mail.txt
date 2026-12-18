@@ -1,7 +1,3 @@
-To: {{ user.nickname }} <{{ user.email }}>
-From: Relationship Geeks Matching Service
-Subject: You've signed up for a conversation
-
 Hi Relationship Geek!
 
 You've signed up for a conversation about "{{ topic.topic }}" for the following time slots:

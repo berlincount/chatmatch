@@ -14,6 +14,7 @@ from flask import (
     request,
     jsonify,
 )
+from markupsafe import Markup
 import flask_bootstrap
 from flask_sqlalchemy import SQLAlchemy
 from flask_session import Session
@@ -41,6 +42,7 @@ import pprint
 import datetime
 import smtplib
 import ssl
+from email.message import EmailMessage
 
 
 def get_config(key):
@@ -108,18 +110,23 @@ def magic_to_str(value):
 
 def self_service_url(user):
     """The owner-only self-service link for a user, derived from their magic
-    token. Returns "" when no token is set. Prefers an absolute URL (when a
-    SERVER_NAME is configured) so it reads well in emails, and falls back to a
-    relative path so it also works in tests that only push an app context."""
+    token. Returns "" when no token is set. Builds an absolute URL so it reads
+    well in emails: CHATMATCH_BASE_URL wins (scheme + host), then SERVER_NAME
+    (host only, scheme inferred from the request), then a relative /s/<magic>
+    path so it still works in contexts without either configured."""
     magic = magic_to_str(user.magic)
     if not magic:
         return ""
+    path = "/s/%s" % magic
+    base_url = (app.config.get("CHATMATCH_BASE_URL") or "").strip().rstrip("/")
+    if base_url:
+        return base_url + path
     try:
         if app.config.get("SERVER_NAME"):
             return url_for("self_service", magic=magic, _external=True)
-        return url_for("self_service", magic=magic)
+        return path
     except Exception:
-        return "/s/%s" % magic
+        return path
 
 
 def _berlin(dt):
@@ -551,11 +558,16 @@ def index():
 
         ss_url = self_service_url(user)
         if ss_url:
+            # Markup(...): the flash renderer ({{ msg }}) auto-escapes, so the
+            # embedded <a> link would show as bare HTML unless marked safe. The
+            # href and text are our own url_for-built value, so it's safe to embed.
             flash(
-                "Form submitted! Thanks! You will get a confirmation email. "
-                'Track, confirm, or decline your conversations any time at: <a href="%s">%s</a> '
-                "(this link is yours alone — save it!). You can also submit another form."
-                % (ss_url, ss_url),
+                Markup(
+                    "Form submitted! Thanks! You will get a confirmation email. "
+                    'Track, confirm, or decline your conversations any time at: <a href="%s">%s</a> '
+                    "(this link is yours alone — save it!). You can also submit another form."
+                    % (ss_url, ss_url)
+                ),
                 "success",
             )
         else:
@@ -685,7 +697,8 @@ def send_topic_mail(user, topic):
                     )
                 )
 
-    message = render_mail(
+    subject = "You've signed up for a conversation"
+    body = render_mail(
         "topic_mail.txt",
         user=user,
         topic=topic,
@@ -698,10 +711,10 @@ def send_topic_mail(user, topic):
         print("RECIPIENT")
         print(user.email)
         print("STARTMESSAGE")
-        print(message)
+        print(body)
         print("ENDMESSAGE")
     else:
-        send_mail(user.email, message)
+        send_mail(user.email, subject, body)
 
 
 def send_slot_mail(slot, topic, confirm_previous, confirm_pending):
@@ -739,11 +752,11 @@ def send_slot_mail(slot, topic, confirm_previous, confirm_pending):
         end_time.strftime("%H:%M"),
     )
 
+    subject = "Conversation matched!"
     for user, match in users:
         if match.id in confirm_pending and not match.confirmed:
-            # Both the To: header and the self-service link are per-recipient
-            # (each user's link carries their own magic), so the body is
-            # rendered once per recipient here.
+            # The self-service link is per-recipient (each user's link carries
+            # their own magic), so the body is rendered once per recipient here.
             body = render_mail(
                 "slot_mail.txt",
                 topic=topic,
@@ -752,15 +765,14 @@ def send_slot_mail(slot, topic, confirm_previous, confirm_pending):
                 ss_url=self_service_url(user),
                 mail_footer=get_mail_footer(),
             )
-            message = "To: %s <%s>\n" % (user.nickname, user.email) + body
             if app.debug:
                 print("RECIPIENT")
                 print(user.email)
                 print("STARTMESSAGE")
-                print(message)
+                print(body)
                 print("ENDMESSAGE")
             else:
-                send_mail(user.email, message)
+                send_mail(user.email, subject, body)
 
                 db.session.query(Match).filter(Match.id == match.id).update(
                     {
@@ -939,11 +951,12 @@ def _notify_group_dissolved(topic, slot, active, now):
     timeslot = "%s-%s" % (start.strftime("%d.%m.%Y %H:%M"), end.strftime("%H:%M"))
     if app.debug:
         print("GROUP DISSOLVED: topic=%s slot=%s members=%d" % (topic.topic, slot.id, len(active)))
+    subject = "Your conversation was cancelled"
     for m in active:
         user = db.session.get(User, m.user)
         if not user:
             continue
-        message = render_mail(
+        body = render_mail(
             "group_cancelled_mail.txt",
             user=user,
             topic=topic,
@@ -951,15 +964,14 @@ def _notify_group_dissolved(topic, slot, active, now):
             ss_url=self_service_url(user),
             mail_footer=get_mail_footer(),
         )
-        message = "To: %s <%s>\n" % (user.nickname, user.email) + message
         if app.debug:
             print("RECIPIENT")
             print(user.email)
             print("STARTMESSAGE")
-            print(message)
+            print(body)
             print("ENDMESSAGE")
         else:
-            send_mail(user.email, message)
+            send_mail(user.email, subject, body)
 
 
 def self_service_calendar(magic):
@@ -996,19 +1008,20 @@ def favicon():
     return send_from_directory("static", "favicon.ico")
 
 
-def encode_mail(message):
-    """Prepare a mail body for smtplib: declare UTF-8 and return encoded bytes.
-    smtplib.SMTP.sendmail() would otherwise call .encode("ascii") on a str
-    body and raise on any non-ASCII char (em-dashes, accented nicknames, …).
-    Already-bytes input is returned unchanged."""
-    if isinstance(message, str):
-        message = ("Content-Type: text/plain; charset=utf-8\n\n" + message).encode("utf-8")
-    return message
-
-
-def send_mail(recipient, message):
-    print("SENDING MAIL TO %s" % recipient)
-    message = encode_mail(message)
+def send_mail(recipient, subject, body):
+    """Send a plain-text email with proper RFC 5322 headers (From, To, Subject)
+    via smtplib. Uses email.message.EmailMessage so smtplib serializes the
+    headers into the wire format — they are no longer part of the body text.
+    Returns the raw serialized message (bytes) for logging and test capture."""
+    sender = os.getenv("SMTP_USERNAME", "username@domain")
+    msg = EmailMessage()
+    msg["From"] = sender
+    msg["To"] = recipient
+    msg["Subject"] = subject
+    msg.set_content(body)
+    # smtplib.SMTP.send_message() calls .as_bytes() on EmailMessage internally;
+    # capture the bytes here so callers and tests can inspect the full wire form.
+    data = msg.as_bytes()
     context = ssl.create_default_context()
     with smtplib.SMTP_SSL(
         os.getenv("SMTP_SERVER", "localhost"),
@@ -1019,7 +1032,8 @@ def send_mail(recipient, message):
             os.getenv("SMTP_USERNAME", "username@domain"),
             os.getenv("SMTP_PASSWORD", "password"),
         )
-        return server.sendmail(os.getenv("SMTP_USERNAME", "username@domain"), recipient, message)
+        server.send_message(msg)
+    return data
 
 
 def create_app(test_config=None, debug=False):
@@ -1039,6 +1053,7 @@ def create_app(test_config=None, debug=False):
             threshold=500, cache_dir=os.getenv("SESSION_DIR", "sessions")
         ),
         CHATMATCH_RECALC_SECRET=os.getenv("CHATMATCH_RECALC_SECRET", ""),
+        CHATMATCH_BASE_URL=os.getenv("CHATMATCH_BASE_URL", ""),
         COMMIT_ID=os.getenv("COMMIT_ID", ""),
         COMMIT_DIRTY=os.getenv("COMMIT_DIRTY", ""),
         CHATMATCH_VERSION_SUFFIX=os.getenv("CHATMATCH_VERSION_SUFFIX", ""),

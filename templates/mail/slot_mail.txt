@@ -1,6 +1,3 @@
-From: Relationship Geeks Matching Service
-Subject: Conversation matched!
-
 Hi Relationship Geek!
 
 You've signed up for a conversation about "{{ topic.topic }}", and we've found matches!

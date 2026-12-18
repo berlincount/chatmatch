@@ -36,9 +36,12 @@ def email_capturer():
     the one create_app() call below never tries to open a real SMTP socket."""
     sent = []
 
-    def _capture(recipient, message):
-        sent.append((recipient, message))
+    def _capture(recipient, subject, body):
+        sent.append((recipient, subject, body))
 
+    # Keep the real implementation reachable for tests that exercise send_mail
+    # itself (e.g. header serialization).
+    cm._real_send_mail = cm.send_mail
     cm.send_mail = _capture
     yield sent
 
@@ -326,7 +329,7 @@ def test_registration_email_includes_footer(app_ctx, email_capturer, client):
         )
         cm.db.session.commit()
         assert email_capturer, "expected a confirmation email to be sent"
-        recipient, message = email_capturer[0]
+        recipient, subject, message = email_capturer[0]
         assert "cafe00" in message
     finally:
         cm.app.config.update(orig)
@@ -429,7 +432,7 @@ def test_at_minimum_all_confirmed(app_ctx, email_capturer):
     assert all(r.confirm_time for r in rows)
 
     # Every confirmed user was emailed.
-    recipients = [r for r, _ in email_capturer]
+    recipients = [r for r, _, _ in email_capturer]
     for m in _matches:
         user = cm.db.session.get(cm.User, m.user)
         assert user.email in recipients, f"expected {user.email} in {recipients}"
@@ -489,8 +492,8 @@ def test_multiple_slots_same_pass_confirms_each(app_ctx, email_capturer):
     s2_time = datetime.datetime.fromtimestamp(s2.start_time).strftime("%d.%m.%Y %H:%M")
     assert s1_time != s2_time, "slots must have distinct times for this test to be meaningful"
 
-    s1_mails = [msg for _, msg in email_capturer if s1_time in msg]
-    s2_mails = [msg for _, msg in email_capturer if s2_time in msg]
+    s1_mails = [body for _, _, body in email_capturer if s1_time in body]
+    s2_mails = [body for _, _, body in email_capturer if s2_time in body]
     assert len(s1_mails) == 3, f"expected 3 emails at s1's time, got {len(s1_mails)}"
     assert len(s2_mails) == 3, f"expected 3 emails at s2's time, got {len(s2_mails)}"
     for msg in s1_mails:
@@ -582,9 +585,9 @@ def test_self_service_decline_dissolves_group_below_min(client, app_ctx, email_c
     assert all(r.cancel_time for r in rows)
     # A cancellation email went out to the remaining members.
     cancel_mails = [
-        (rec, msg)
-        for rec, msg in email_capturer
-        if rec != leaver.email and "cancelled" in msg.lower()
+        (rec, body)
+        for rec, subject, body in email_capturer
+        if rec != leaver.email and "cancelled" in (subject + body).lower()
     ]
     assert cancel_mails, "expected cancellation notifications for the dissolved group"
 
@@ -667,22 +670,68 @@ def test_mail_includes_self_service_link(client, app_ctx, email_capturer):
     )
     magic = _magic_of(user)
     assert email_capturer, "expected a registration email"
-    message = email_capturer[0][1]
+    message = email_capturer[0][2]
     assert magic in message, "the owner-only self-service link must appear in the email"
 
 
-def test_encode_mail_utf8_round_trips():
-    # Non-ASCII (em-dash, accented nickname) must survive without the old
-    # UnicodeEncodeError from smtplib's .encode("ascii"); recipients should get
-    # a declared UTF-8 body that decodes back to the original text.
-    body = "To: M\u00e9l\u00e9 <m\u00e9l\u00e9@example.com>\nHi — see you \u2014 em-dash intact"
-    out = cm.encode_mail(body)
-    assert isinstance(out, bytes)
-    assert out.startswith(b"Content-Type: text/plain; charset=utf-8\n\n")
-    assert body in out.decode("utf-8")
+def test_send_mail_sets_real_headers_not_body_text():
+    # Regression: To:/From:/Subject: used to be prepended to the body string,
+    # so mail clients saw them as body text. Now they are RFC 5322 headers
+    # and the body carries only the rendered template.
+    import smtplib
+
+    sent = []
+
+    class FakeSMTP:
+        def __init__(self, *a, **kw):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def login(self, u, p):
+            pass
+
+        def send_message(self, msg):
+            sent.append(msg)
+            return 0
+
+    orig = smtplib.SMTP_SSL
+    smtplib.SMTP_SSL = FakeSMTP
+    try:
+        # Call the real implementation, not the session-level capturer.
+        cm._real_send_mail("a@b.c", "Conversation matched!", "Hi — em-dash intact")
+    finally:
+        smtplib.SMTP_SSL = orig
+
+    assert len(sent) == 1, "send_message was not called — SMTP_SSL was not swapped"
+    msg = sent[0]
+    assert msg["From"] == os.getenv("SMTP_USERNAME", "username@domain")
+    assert msg["To"] == "a@b.c"
+    assert msg["Subject"] == "Conversation matched!"
+    # Non-ASCII body is preserved and the message declares UTF-8.
+    assert "em-dash intact" in msg.get_content()
+    body = msg.as_bytes().decode("utf-8")
+    assert "em-dash intact" in body
+    # The headers are NOT re-embedded as body text (the old bug).
+    assert "Hi — em-dash intact" in msg.get_payload()
+    assert not body.split("\n\n", 1)[1].startswith("To: ")
 
 
-def test_encode_mail_bytes_pass_through():
-    # Already-encoded input (e.g. a prebuilt MIME message) is returned as-is.
-    data = b"plain ascii body"
-    assert cm.encode_mail(data) is data
+def test_self_service_url_respects_base_url(app):
+    # CHATMATCH_BASE_URL must produce an absolute link; without it, the
+    # relative /s/<magic> path is the fallback (still usable on the host).
+    user = cm.User()
+    user.nickname = "url-test"
+    user.email = "url-test@example.com"
+    user.magic = cm.new_magic()
+    magic = cm.magic_to_str(user.magic)
+    with app.app_context():
+        assert cm.self_service_url(user) == "/s/%s" % magic
+    app.config["CHATMATCH_BASE_URL"] = "https://example.org/"
+    with app.app_context():
+        assert cm.self_service_url(user) == "https://example.org/s/%s" % magic
+    app.config.pop("CHATMATCH_BASE_URL")
