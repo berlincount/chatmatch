@@ -1,0 +1,21 @@
+{% extends "mail_base.html" %}
+{% block content %}
+<h3>Hi {{ get_greeting_name() }}!</h3>
+<p>You've signed up for a conversation about "<strong>{{ topic.topic }}</strong>", and we've found matches!</p>
+<p><strong>Timeslot:</strong> {{ timeslot }}</p>
+<p>You will be meeting with the following people at the assembly — if there is no space at the assembly, please find one yourselves:</p>
+<ul>
+{% for nickname in nicknames %}
+  <li>{{ nickname }}</li>
+{% endfor %}
+</ul>
+<p>Have a lot of fun!</p>
+{% if ss_url %}
+<p>Please confirm or decline by opening your personal link (no password needed):
+<br><a href="{{ ss_url }}">{{ ss_url }}</a></p>
+{% endif %}
+{% if cal_url %}
+<p>You can also add this conversation to your calendar:
+<br><a href="{{ cal_url }}">Download / subscribe to the calendar file (.ics)</a></p>
+{% endif %}
+{% endblock %}
