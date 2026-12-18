@@ -1,4 +1,4 @@
-Hi Relationship Geek!
+Hi {{ get_greeting_name() }}!
 
 You've signed up for a conversation about "{{ topic.topic }}", and we've found matches!
 
@@ -14,8 +14,12 @@ Have a lot of fun!
 
 Please confirm or decline by opening your personal link (no password needed):
 {{ ss_url }}
+{% endif %}
+{% if cal_url %}
 
-You can also download the calendar file for this conversation from there.{% endif %}
+You can download or subscribe to the calendar file for this conversation:
+{{ cal_url }}
+{% endif %}
 {% if mail_footer %}
 
 {{ mail_footer }}{% endif %}

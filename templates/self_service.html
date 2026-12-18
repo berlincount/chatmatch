@@ -5,6 +5,9 @@
 <div class="alert alert-info">
   <strong>Save this link for later:</strong>
   <code>{{ request.url }}</code> — it's yours alone, so you can check your status, confirm/decline, and download a calendar file any time.
+  You can also point your calendar app at
+  <a href="{{ url_for('self_service_calendar', magic=magic) }}">your calendar feed (.ics)</a>
+  to keep your events in sync automatically.
 </div>
 
 {% if not entries %}
@@ -42,8 +45,9 @@
           <button type="submit" class="btn btn-outline-danger">Decline</button>
         </form>
       {% endif %}
-      {% if e.confirmed %}
-        <a class="btn btn-outline-primary d-inline" href="{{ url_for('self_service_calendar', magic=magic) }}">Download .ics</a>
+      {% if not e.cancelled and not e.expired %}
+        <a class="btn btn-outline-primary d-inline" href="{{ url_for('self_service_calendar', magic=magic, slot=e.slot.id) }}">Download .ics</a>
+        <a class="btn btn-outline-secondary d-inline" href="{{ url_for('self_service_calendar', magic=magic, slot=e.slot.id) }}">Subscribe in calendar</a>
       {% endif %}
     </div>
   </div>
