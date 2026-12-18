@@ -1,8 +1,4 @@
-To: {{ user.nickname }} <{{ user.email }}>
-From: Relationship Geeks Matching Service
-Subject: You've signed up for a conversation
-
-Hi Relationship Geek!
+Hi {{ get_greeting_name() }}!
 
 You've signed up for a conversation about "{{ topic.topic }}" for the following time slots:
 
@@ -16,7 +12,13 @@ If nobody signs up for the same topic & time slot you won't receive further mess
 
 You can also track, confirm, or decline your conversations any time at:
 {{ ss_url }}
-(That link is yours alone — no password needed.){% endif %}
+(That link is yours alone — no password needed.)
+{% endif %}
+{% if cal_url %}
+
+You can add your conversation to your calendar:
+{{ cal_url }}
+{% endif %}
 {% if mail_footer %}
 
 {{ mail_footer }}{% endif %}

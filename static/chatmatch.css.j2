@@ -1,0 +1,26 @@
+/* Shared chatmatch styling — single source of truth for the web pages and the
+   HTML email parts (rendered inline in <style>, since mail clients drop
+   <link rel=stylesheet>). Colors come from the app config so the theme stays
+   consistent everywhere. */
+:root {
+  --cm-theme-color: {{ theme_color }};
+  --cm-background-color: {{ background_color }};
+}
+a {
+  color: var(--cm-theme-color);
+}
+h2 {
+  margin-top: 20px;
+}
+h3 {
+  color: var(--cm-theme-color);
+}
+pre {
+  background: #ddd;
+  padding: 10px;
+}
+footer,
+.cm-footer {
+  margin: 20px;
+  color: #777;
+}

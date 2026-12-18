@@ -36,9 +36,12 @@ def email_capturer():
     the one create_app() call below never tries to open a real SMTP socket."""
     sent = []
 
-    def _capture(recipient, message):
-        sent.append((recipient, message))
+    def _capture(recipient, subject, body, html=None):
+        sent.append((recipient, subject, body, html))
 
+    # Keep the real implementation reachable for tests that exercise send_mail
+    # itself (e.g. header serialization).
+    cm._real_send_mail = cm.send_mail
     cm.send_mail = _capture
     yield sent
 
@@ -97,6 +100,18 @@ def _system_user():
         .scalars()
         .first()
     )
+
+
+def _web_base_html():
+    """Return the raw source of templates/base.html so tests can assert the
+    web base template embeds the shared stylesheet."""
+    import os
+
+    path = os.path.join(
+        os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "templates", "base.html"
+    )
+    with open(path, encoding="utf-8") as f:
+        return f.read()
 
 
 def _slot_name_for(slot):
@@ -326,7 +341,7 @@ def test_registration_email_includes_footer(app_ctx, email_capturer, client):
         )
         cm.db.session.commit()
         assert email_capturer, "expected a confirmation email to be sent"
-        recipient, message = email_capturer[0]
+        recipient, subject, message, _html = email_capturer[0]
         assert "cafe00" in message
     finally:
         cm.app.config.update(orig)
@@ -429,7 +444,7 @@ def test_at_minimum_all_confirmed(app_ctx, email_capturer):
     assert all(r.confirm_time for r in rows)
 
     # Every confirmed user was emailed.
-    recipients = [r for r, _ in email_capturer]
+    recipients = [r for r, _s, _b, _h in email_capturer]
     for m in _matches:
         user = cm.db.session.get(cm.User, m.user)
         assert user.email in recipients, f"expected {user.email} in {recipients}"
@@ -489,8 +504,8 @@ def test_multiple_slots_same_pass_confirms_each(app_ctx, email_capturer):
     s2_time = datetime.datetime.fromtimestamp(s2.start_time).strftime("%d.%m.%Y %H:%M")
     assert s1_time != s2_time, "slots must have distinct times for this test to be meaningful"
 
-    s1_mails = [msg for _, msg in email_capturer if s1_time in msg]
-    s2_mails = [msg for _, msg in email_capturer if s2_time in msg]
+    s1_mails = [body for _r, _s, body, _h in email_capturer if s1_time in body]
+    s2_mails = [body for _r, _s, body, _h in email_capturer if s2_time in body]
     assert len(s1_mails) == 3, f"expected 3 emails at s1's time, got {len(s1_mails)}"
     assert len(s2_mails) == 3, f"expected 3 emails at s2's time, got {len(s2_mails)}"
     for msg in s1_mails:
@@ -582,9 +597,9 @@ def test_self_service_decline_dissolves_group_below_min(client, app_ctx, email_c
     assert all(r.cancel_time for r in rows)
     # A cancellation email went out to the remaining members.
     cancel_mails = [
-        (rec, msg)
-        for rec, msg in email_capturer
-        if rec != leaver.email and "cancelled" in msg.lower()
+        (rec, body)
+        for rec, subject, body, _h in email_capturer
+        if rec != leaver.email and "cancelled" in (subject + body).lower()
     ]
     assert cancel_mails, "expected cancellation notifications for the dissolved group"
 
@@ -667,22 +682,198 @@ def test_mail_includes_self_service_link(client, app_ctx, email_capturer):
     )
     magic = _magic_of(user)
     assert email_capturer, "expected a registration email"
-    message = email_capturer[0][1]
-    assert magic in message, "the owner-only self-service link must appear in the email"
+    _rec, _subject, text, html = email_capturer[0]
+    assert magic in text, "the owner-only self-service link must appear in the text mail"
+    assert html and magic in html, "the self-service link must also appear in the HTML mail"
+    assert "<a href" in html, "the HTML mail should carry real <a> tags"
 
 
-def test_encode_mail_utf8_round_trips():
-    # Non-ASCII (em-dash, accented nickname) must survive without the old
-    # UnicodeEncodeError from smtplib's .encode("ascii"); recipients should get
-    # a declared UTF-8 body that decodes back to the original text.
-    body = "To: M\u00e9l\u00e9 <m\u00e9l\u00e9@example.com>\nHi — see you \u2014 em-dash intact"
-    out = cm.encode_mail(body)
-    assert isinstance(out, bytes)
-    assert out.startswith(b"Content-Type: text/plain; charset=utf-8\n\n")
-    assert body in out.decode("utf-8")
+def test_send_mail_sets_real_headers_not_body_text(email_capturer):
+    # Regression: To:/From:/Subject: used to be prepended to the body string,
+    # so mail clients saw them as body text. Now they are RFC 5322 headers
+    # and the body carries only the rendered template.
+    import smtplib
+
+    sent = []
+
+    class FakeSMTP:
+        def __init__(self, *a, **kw):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def login(self, u, p):
+            pass
+
+        def send_message(self, msg):
+            sent.append(msg)
+            return 0
+
+    orig = smtplib.SMTP_SSL
+    smtplib.SMTP_SSL = FakeSMTP
+    try:
+        # Call the real implementation, not the session-level capturer.
+        cm._real_send_mail("a@b.c", "Conversation matched!", "Hi — em-dash intact")
+    finally:
+        smtplib.SMTP_SSL = orig
+
+    assert len(sent) == 1, "send_message was not called — SMTP_SSL was not swapped"
+    msg = sent[0]
+    assert msg["From"] == os.getenv("SMTP_USERNAME", "username@domain")
+    assert msg["To"] == "a@b.c"
+    assert msg["Subject"] == "Conversation matched!"
+    # Non-ASCII body is preserved and the message declares UTF-8.
+    assert "em-dash intact" in msg.get_content()
+    body = msg.as_bytes().decode("utf-8")
+    assert "em-dash intact" in body
+    # The headers are NOT re-embedded as body text (the old bug).
+    assert "Hi — em-dash intact" in msg.get_payload()
+    assert not body.split("\n\n", 1)[1].startswith("To: ")
 
 
-def test_encode_mail_bytes_pass_through():
-    # Already-encoded input (e.g. a prebuilt MIME message) is returned as-is.
-    data = b"plain ascii body"
-    assert cm.encode_mail(data) is data
+def test_send_mail_includes_html_part(email_capturer):
+    # Regression: send_mail(recipient, subject, body, html) must produce a
+    # multipart/alternative message with both text/plain and text/html parts.
+    import smtplib
+
+    sent = []
+
+    class FakeSMTP:
+        def __init__(self, *a, **kw):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def login(self, u, p):
+            pass
+
+        def send_message(self, msg):
+            sent.append(msg)
+            return 0
+
+    orig = smtplib.SMTP_SSL
+    smtplib.SMTP_SSL = FakeSMTP
+    try:
+        cm._real_send_mail(
+            "a@b.c",
+            "Subject",
+            "plain body",
+            "<html><body>html body</body></html>",
+        )
+    finally:
+        smtplib.SMTP_SSL = orig
+
+    assert len(sent) == 1
+    msg = sent[0]
+    # multipart/alternative is the right container for text + html.
+    assert msg.get_content_type() == "multipart/alternative"
+    parts = list(msg.iter_parts())
+    content_types = [p.get_content_type() for p in parts]
+    assert "text/plain" in content_types
+    assert "text/html" in content_types
+    # Both parts carry their respective bodies.
+    plain = next(p for p in parts if p.get_content_type() == "text/plain")
+    html = next(p for p in parts if p.get_content_type() == "text/html")
+    assert "plain body" in plain.get_content()
+    assert "html body" in html.get_content()
+
+
+def test_greeting_name_is_configurable(app):
+    # The greeting name (CHATMATCH_GREETING_NAME) must flow into both the web
+    # pages and the mail templates, so operators can re-brand the sender.
+    assert cm.get_greeting_name() == "ChatMatch"  # default
+    app.config["CHATMATCH_GREETING_NAME"] = "Relationship Geeks"
+    assert cm.get_greeting_name() == "Relationship Geeks"
+    # The mail env must pick it up (rendered by _mail_environment's globals).
+    text, html = cm.render_mail(
+        "topic_mail",
+        user=type("U", (), {"nickname": "X"})(),
+        topic=type("T", (), {"topic": "T", "min_users": 3, "max_users": 5})(),
+        slot_lines=["x"],
+        ss_url="",
+        cal_url="",
+        mail_footer="",
+    )
+    assert "Hi Relationship Geeks!" in text
+    assert "Hi Relationship Geeks!" in html
+    app.config["CHATMATCH_GREETING_NAME"] = "ChatMatch"  # restore
+
+
+def test_shared_css_appears_in_web_and_mail(app):
+    # The shared CSS (static/chatmatch.css.j2) must be inlined in the HTML
+    # mail part and in the web base template, so theme colors stay consistent
+    # across web and mail.
+    css = cm.shared_css()
+    assert "h2" in css and "a {" in css, "shared CSS should carry the base rules"
+    # The web base template inlines it (base.html calls shared_css() in <style>).
+    assert "shared_css()" in _web_base_html()
+    # The HTML mail part inlines it (render any mail that extends mail_base).
+    text, html = cm.render_mail(
+        "topic_mail",
+        user=type("U", (), {"nickname": "X"})(),
+        topic=type("T", (), {"topic": "T", "min_users": 3, "max_users": 5})(),
+        slot_lines=["x"],
+        ss_url="http://e/s/x",
+        cal_url="",
+        mail_footer="",
+    )
+    assert "h2" in html, "shared CSS rules should be inlined in the HTML mail part"
+    assert "--cm-theme-color" in html, "theme color variable must appear in the mail"
+
+
+def test_calendar_link_in_slot_mail(app_ctx, email_capturer, client):
+    # The slot mail (a conversation was matched) must include a direct .ics
+    # link pinned to the specific slot, so recipients can add it to a
+    # calendar without opening the self-service page.
+    topic = _new_topic("CalLink", min_users=3, max_users=5)
+    slot, matches = _scenario(topic.id, n_users=3)
+    email_capturer.clear()
+    _recalc_and_confirm(topic.id, slot)  # sends the slot mails (with calendar links)
+    slot_mails = [
+        (text, html) for _r, _s, text, html in email_capturer if html and "calendar.ics" in html
+    ]
+    assert slot_mails, "expected a slot mail with a calendar.ics link"
+    text, html = slot_mails[0]
+    assert "calendar.ics?slot=%d" % slot.id in text
+    assert "calendar.ics?slot=%d" % slot.id in html
+
+
+def test_self_service_page_has_calendar_link(client, app_ctx):
+    # The self-service page must surface a calendar subscription link for the
+    # user's conversations, so the spec's "calendar subscription" workflow is
+    # reachable without email.
+    topic = _new_topic("CalPage", min_users=3, max_users=5)
+    slot, matches = _scenario(topic.id, n_users=3)
+    _recalc_and_confirm(topic.id, slot)
+    user = _user_for_match(matches[0])
+    magic = _magic_of(user)
+    r = client.get("/s/%s" % magic)
+    assert r.status_code == 200
+    body = r.data.decode("utf-8")
+    assert "calendar.ics" in body, "self-service page should link the .ics feed"
+    assert "slot=%d" % slot.id in body, "the per-conversation .ics link should pin the slot"
+    assert "Subscribe in calendar" in body
+
+
+def test_self_service_url_respects_base_url(app):
+    # CHATMATCH_BASE_URL must produce an absolute link; without it, the
+    # relative /s/<magic> path is the fallback (still usable on the host).
+    user = cm.User()
+    user.nickname = "url-test"
+    user.email = "url-test@example.com"
+    user.magic = cm.new_magic()
+    magic = cm.magic_to_str(user.magic)
+    with app.app_context():
+        assert cm.self_service_url(user) == "/s/%s" % magic
+    app.config["CHATMATCH_BASE_URL"] = "https://example.org/"
+    with app.app_context():
+        assert cm.self_service_url(user) == "https://example.org/s/%s" % magic
+    app.config.pop("CHATMATCH_BASE_URL")

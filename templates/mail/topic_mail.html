@@ -1,0 +1,21 @@
+{% extends "mail_base.html" %}
+{% block content %}
+<h3>Hi {{ get_greeting_name() }}!</h3>
+<p>You've signed up for a conversation about "<strong>{{ topic.topic }}</strong>" for the following time slots:</p>
+<ul>
+{% for line in slot_lines %}
+  <li>{{ line }}</li>
+{% endfor %}
+</ul>
+<p>As soon as at least {{ topic.min_users }} (max {{ topic.max_users }}) people have signed up for a conversation about this topic for one of the time slots above, we'll send you another message to confirm the conversation is happening!</p>
+<p>If nobody signs up for the same topic &amp; time slot, you won't receive further messages.</p>
+{% if ss_url %}
+<p>You can also track, confirm, or decline your conversations any time at:
+<br><a href="{{ ss_url }}">{{ ss_url }}</a>
+<br><span class="cm-muted">(That link is yours alone — no password needed.)</span></p>
+{% endif %}
+{% if cal_url %}
+<p>You can add your conversation to your calendar:
+<br><a href="{{ cal_url }}">Download / subscribe to the calendar file (.ics)</a></p>
+{% endif %}
+{% endblock %}

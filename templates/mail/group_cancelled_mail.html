@@ -1,0 +1,13 @@
+{% extends "mail_base.html" %}
+{% block content %}
+<h3>Hi {{ get_greeting_name() }}!</h3>
+<p>The conversation about "<strong>{{ topic.topic }}</strong>" we were looking forward to</p>
+<p><strong>Timeslot:</strong> {{ timeslot }}</p>
+<p>has been cancelled, because too few people are attending. If you have other availabilities you indicated, we'll keep matching you for those.</p>
+<p>If you'd like to join a different conversation, just fill in the form again — it's all self-service.</p>
+{% if ss_url %}
+<p>Your personal link (no password needed), in case your other conversations are still on:
+<br><a href="{{ ss_url }}">{{ ss_url }}</a></p>
+{% endif %}
+<p>Have a great 40C3!</p>
+{% endblock %}

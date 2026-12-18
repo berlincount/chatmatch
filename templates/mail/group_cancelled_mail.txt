@@ -1,7 +1,4 @@
-From: Relationship Geeks Matching Service
-Subject: Your conversation was cancelled
-
-Hi {{ user.nickname }}!
+Hi {{ get_greeting_name() }}!
 
 The conversation about "{{ topic.topic }}" we were looking forward to
 

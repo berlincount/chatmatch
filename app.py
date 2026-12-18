@@ -14,6 +14,7 @@ from flask import (
     request,
     jsonify,
 )
+from markupsafe import Markup
 import flask_bootstrap
 from flask_sqlalchemy import SQLAlchemy
 from flask_session import Session
@@ -41,6 +42,7 @@ import pprint
 import datetime
 import smtplib
 import ssl
+from email.message import EmailMessage
 
 
 def get_config(key):
@@ -77,6 +79,29 @@ def get_mail_footer():
     return "You are receiving this from ChatMatch (%s)." % ident if ident else ""
 
 
+def get_greeting_name():
+    """The name the greeting line is addressed *from* (e.g. 'Hi ChatMatch!').
+    Configurable via CHATMATCH_GREETING_NAME; shared by the web pages and the
+    mail templates."""
+    global app
+    return app.config.get("CHATMATCH_GREETING_NAME", "ChatMatch")
+
+
+def shared_css():
+    """Render the shared CSS (static/chatmatch.css.j2) with the current theme
+    colors. Used inline in <style> blocks: in the web base template and in the
+    HTML part of every mail, so web and mail stay visually consistent from one
+    source."""
+    from jinja2 import Environment, FileSystemLoader
+
+    template_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
+    env = Environment(loader=FileSystemLoader(template_dir))
+    return env.get_template("chatmatch.css.j2").render(
+        theme_color=app.config.get("CHATMATCH_THEME_COLOR", "#ff5555"),
+        background_color=app.config.get("CHATMATCH_BACKGROUND_COLOR", "#5555ff"),
+    )
+
+
 # --- Self-service links (spec F6), calendar files (F7), accept/decline (F8) ---
 #
 # Each participant carries an opaque "magic" token (User.magic) that authorizes
@@ -108,18 +133,39 @@ def magic_to_str(value):
 
 def self_service_url(user):
     """The owner-only self-service link for a user, derived from their magic
-    token. Returns "" when no token is set. Prefers an absolute URL (when a
-    SERVER_NAME is configured) so it reads well in emails, and falls back to a
-    relative path so it also works in tests that only push an app context."""
+    token. Returns "" when no token is set. Builds an absolute URL so it reads
+    well in emails: CHATMATCH_BASE_URL wins (scheme + host), then SERVER_NAME
+    (host only, scheme inferred from the request), then a relative /s/<magic>
+    path so it still works in contexts without either configured."""
     magic = magic_to_str(user.magic)
     if not magic:
         return ""
+    path = "/s/%s" % magic
+    base_url = (app.config.get("CHATMATCH_BASE_URL") or "").strip().rstrip("/")
+
+    if base_url:
+        return base_url + path
     try:
         if app.config.get("SERVER_NAME"):
             return url_for("self_service", magic=magic, _external=True)
-        return url_for("self_service", magic=magic)
+        return path
     except Exception:
-        return "/s/%s" % magic
+        return path
+
+
+def calendar_url(user, slot_id=None):
+    """The direct .ics URL for a user's calendar subscription — the self-service
+    link plus the /calendar.ics path. Same absolute-URL logic as
+    self_service_url() (CHATMATCH_BASE_URL, then SERVER_NAME, then relative).
+    When slot_id is given the link pins to that conversation (the .ics route
+    accepts ?slot=<id>), so mails can link one specific meeting."""
+    ss = self_service_url(user)
+    if not ss:
+        return ""
+    url = ss + "/calendar.ics"
+    if slot_id is not None:
+        url += "?slot=%d" % slot_id
+    return url
 
 
 def _berlin(dt):
@@ -200,12 +246,25 @@ def _mail_environment():
             trim_blocks=True,
             lstrip_blocks=True,
         )
+        # Shared helpers so mail templates stay consistent with the web: config
+        # access, the greeting name, and the shared CSS (with theme colors).
+        _MAIL_ENV.globals["get_config"] = get_config
+        _MAIL_ENV.globals["shared_css"] = shared_css
+        _MAIL_ENV.globals["get_greeting_name"] = get_greeting_name
     return _MAIL_ENV
 
 
 def render_mail(template_name, **context):
-    """Render a plain-text email template from templates/mail/ with context vars."""
-    return _mail_environment().get_template(template_name).render(**context)
+    """Render an email as (text, html) parts from templates/mail/. The plain-text
+    template is the canonical body; the HTML variant (.html) extends mail_base.html
+    so the shared stylesheet and theme colors apply to mails as well as the web.
+    Callers pass both to send_mail()."""
+    env = _mail_environment()
+    # template_name may be given with or without an extension
+    base = template_name.rsplit(".", 1)[0] if "." in template_name else template_name
+    text = env.get_template(base + ".txt").render(**context)
+    html = env.get_template(base + ".html").render(**context)
+    return text, html
 
 
 def list_themes():
@@ -551,11 +610,16 @@ def index():
 
         ss_url = self_service_url(user)
         if ss_url:
+            # Markup(...): the flash renderer ({{ msg }}) auto-escapes, so the
+            # embedded <a> link would show as bare HTML unless marked safe. The
+            # href and text are our own url_for-built value, so it's safe to embed.
             flash(
-                "Form submitted! Thanks! You will get a confirmation email. "
-                'Track, confirm, or decline your conversations any time at: <a href="%s">%s</a> '
-                "(this link is yours alone — save it!). You can also submit another form."
-                % (ss_url, ss_url),
+                Markup(
+                    "Form submitted! Thanks! You will get a confirmation email. "
+                    'Track, confirm, or decline your conversations any time at: <a href="%s">%s</a> '
+                    "(this link is yours alone — save it!). You can also submit another form."
+                    % (ss_url, ss_url)
+                ),
                 "success",
             )
         else:
@@ -685,12 +749,17 @@ def send_topic_mail(user, topic):
                     )
                 )
 
-    message = render_mail(
-        "topic_mail.txt",
+    subject = "You've signed up for a conversation"
+    # Offer the calendar link only once a conversation is confirmed; until
+    # then the .ics route has nothing specific to attach for this topic yet.
+    confirmed_any = any(m.confirmed and not m.cancel_time for m, _s in slots)
+    body, body_html = render_mail(
+        "topic_mail",
         user=user,
         topic=topic,
         slot_lines=slot_lines,
         ss_url=self_service_url(user),
+        cal_url=calendar_url(user) if confirmed_any else "",
         mail_footer=get_mail_footer(),
     )
 
@@ -698,10 +767,10 @@ def send_topic_mail(user, topic):
         print("RECIPIENT")
         print(user.email)
         print("STARTMESSAGE")
-        print(message)
+        print(body)
         print("ENDMESSAGE")
     else:
-        send_mail(user.email, message)
+        send_mail(user.email, subject, body, body_html)
 
 
 def send_slot_mail(slot, topic, confirm_previous, confirm_pending):
@@ -739,28 +808,30 @@ def send_slot_mail(slot, topic, confirm_previous, confirm_pending):
         end_time.strftime("%H:%M"),
     )
 
+    subject = "Conversation matched!"
     for user, match in users:
         if match.id in confirm_pending and not match.confirmed:
-            # Both the To: header and the self-service link are per-recipient
-            # (each user's link carries their own magic), so the body is
-            # rendered once per recipient here.
-            body = render_mail(
-                "slot_mail.txt",
+            # The self-service link is per-recipient (each user's link carries
+            # their own magic), so the body is rendered once per recipient here.
+            # The calendar link pins to this specific slot (?slot=<id>) so the
+            # mail links the exact conversation.
+            body, body_html = render_mail(
+                "slot_mail",
                 topic=topic,
                 timeslot=timeslot,
                 nicknames=nicknames,
                 ss_url=self_service_url(user),
+                cal_url=calendar_url(user, slot.id),
                 mail_footer=get_mail_footer(),
             )
-            message = "To: %s <%s>\n" % (user.nickname, user.email) + body
             if app.debug:
                 print("RECIPIENT")
                 print(user.email)
                 print("STARTMESSAGE")
-                print(message)
+                print(body)
                 print("ENDMESSAGE")
             else:
-                send_mail(user.email, message)
+                send_mail(user.email, subject, body, body_html)
 
                 db.session.query(Match).filter(Match.id == match.id).update(
                     {
@@ -939,27 +1010,27 @@ def _notify_group_dissolved(topic, slot, active, now):
     timeslot = "%s-%s" % (start.strftime("%d.%m.%Y %H:%M"), end.strftime("%H:%M"))
     if app.debug:
         print("GROUP DISSOLVED: topic=%s slot=%s members=%d" % (topic.topic, slot.id, len(active)))
+    subject = "Your conversation was cancelled"
     for m in active:
         user = db.session.get(User, m.user)
         if not user:
             continue
-        message = render_mail(
-            "group_cancelled_mail.txt",
+        body, body_html = render_mail(
+            "group_cancelled_mail",
             user=user,
             topic=topic,
             timeslot=timeslot,
             ss_url=self_service_url(user),
             mail_footer=get_mail_footer(),
         )
-        message = "To: %s <%s>\n" % (user.nickname, user.email) + message
         if app.debug:
             print("RECIPIENT")
             print(user.email)
             print("STARTMESSAGE")
-            print(message)
+            print(body)
             print("ENDMESSAGE")
         else:
-            send_mail(user.email, message)
+            send_mail(user.email, subject, body, body_html)
 
 
 def self_service_calendar(magic):
@@ -967,10 +1038,16 @@ def self_service_calendar(magic):
     if not user:
         flash("This link doesn't look right (unknown magic token).", "warning")
         return redirect(url_for("index"))
-    # Download the .ics for the user's earliest confirmed (else active) match.
-    entries = [e for e in _user_matches(user.id) if e["confirmed"]]
-    if not entries:
-        entries = [e for e in _user_matches(user.id) if not e["cancelled"]]
+    # ?slot=<id> pins the .ics to one specific conversation (used by the slot
+    # mail link); without it, the earliest confirmed (else active) match wins.
+    pinned = request.args.get("slot", type=int)
+    entries = _user_matches(user.id)
+    if pinned is not None:
+        entries = [e for e in entries if e["slot"].id == pinned and not e["cancelled"]]
+    else:
+        entries = [e for e in entries if e["confirmed"]]
+        if not entries:
+            entries = [e for e in entries if not e["cancelled"]]
     if not entries:
         flash("You have no conversation to add to your calendar yet.", "info")
         return redirect(url_for("self_service", magic=magic))
@@ -996,19 +1073,23 @@ def favicon():
     return send_from_directory("static", "favicon.ico")
 
 
-def encode_mail(message):
-    """Prepare a mail body for smtplib: declare UTF-8 and return encoded bytes.
-    smtplib.SMTP.sendmail() would otherwise call .encode("ascii") on a str
-    body and raise on any non-ASCII char (em-dashes, accented nicknames, …).
-    Already-bytes input is returned unchanged."""
-    if isinstance(message, str):
-        message = ("Content-Type: text/plain; charset=utf-8\n\n" + message).encode("utf-8")
-    return message
-
-
-def send_mail(recipient, message):
-    print("SENDING MAIL TO %s" % recipient)
-    message = encode_mail(message)
+def send_mail(recipient, subject, body, html_body=None):
+    """Send a multipart/alternative email (text/plain, plus text/html when
+    html_body is given) with proper RFC 5322 headers (From, To, Subject) via
+    smtplib. email.message.EmailMessage serializes the headers into the wire
+    format — they are no longer part of the body text. Returns the raw
+    serialized message (bytes) for logging and test capture."""
+    sender = os.getenv("SMTP_USERNAME", "username@domain")
+    msg = EmailMessage()
+    msg["From"] = sender
+    msg["To"] = recipient
+    msg["Subject"] = subject
+    msg.set_content(body)
+    if html_body is not None:
+        msg.add_alternative(html_body, subtype="html")
+    # smtplib.SMTP.send_message() calls .as_bytes() on EmailMessage internally;
+    # capture the bytes here so callers and tests can inspect the full wire form.
+    data = msg.as_bytes()
     context = ssl.create_default_context()
     with smtplib.SMTP_SSL(
         os.getenv("SMTP_SERVER", "localhost"),
@@ -1019,7 +1100,8 @@ def send_mail(recipient, message):
             os.getenv("SMTP_USERNAME", "username@domain"),
             os.getenv("SMTP_PASSWORD", "password"),
         )
-        return server.sendmail(os.getenv("SMTP_USERNAME", "username@domain"), recipient, message)
+        server.send_message(msg)
+    return data
 
 
 def create_app(test_config=None, debug=False):
@@ -1039,6 +1121,7 @@ def create_app(test_config=None, debug=False):
             threshold=500, cache_dir=os.getenv("SESSION_DIR", "sessions")
         ),
         CHATMATCH_RECALC_SECRET=os.getenv("CHATMATCH_RECALC_SECRET", ""),
+        CHATMATCH_BASE_URL=os.getenv("CHATMATCH_BASE_URL", ""),
         COMMIT_ID=os.getenv("COMMIT_ID", ""),
         COMMIT_DIRTY=os.getenv("COMMIT_DIRTY", ""),
         CHATMATCH_VERSION_SUFFIX=os.getenv("CHATMATCH_VERSION_SUFFIX", ""),
@@ -1049,27 +1132,21 @@ def create_app(test_config=None, debug=False):
         CHATMATCH_TITLE=os.getenv("CHATMATCH_TITLE", "ChatMatch"),
         CHATMATCH_THEME_COLOR=os.getenv("CHATMATCH_THEME_COLOR", "#ff5555"),
         CHATMATCH_BACKGROUND_COLOR=os.getenv("CHATMATCH_BACKGROUND_COLOR", "#5555ff"),
+        CHATMATCH_GREETING_NAME=os.getenv("CHATMATCH_GREETING_NAME", "ChatMatch"),
     )
     app.config["CHATMATCH_DESCRIPTION"] = os.getenv(
         "CHATMATCH_DESCRIPTION",
         "App to match discussion participants to topics and timeslots",
     )
-    app.config["CHATMATCH_CSS"] = """
-    pre {
-      background: #ddd;
-      padding: 10px;
-    }
-    h2 {
-      margin-top: 20px;
-    }
-    footer {
-      margin: 20px;
-    }
-"""
     bootstrap = flask_bootstrap.Bootstrap5(app)
     db = SQLAlchemy(app, model_class=ChatMatch)
     app.jinja_env.globals.update(
-        get_config=get_config, list_themes=list_themes, build_identifier=get_build_identifier
+        get_config=get_config,
+        list_themes=list_themes,
+        build_identifier=get_build_identifier,
+        shared_css=shared_css,
+        get_greeting_name=get_greeting_name,
+        calendar_url=calendar_url,
     )
     CSRFProtect(app)  # enables CSRF protection app-wide; the instance is not referenced elsewhere
     session = Session(app)
