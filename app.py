@@ -8,6 +8,7 @@ from flask import (
     Response,
     render_template,
     send_from_directory,
+    session as flask_session,
     url_for,
     flash,
     redirect,
@@ -669,18 +670,26 @@ def index():
     return render_template("index.html", form=form)
 
 
+def _recalc_all():
+    """Re-run the matching engine for every visible topic. Shared by the
+    secret-guarded /recalc_all_topics endpoint and the admin dashboard's
+    re-match action; returns {topic_id: recalc_topic() result}."""
+    global db
+    topics = db.session.execute(db.select(Topic).where(Topic.hidden.is_(False)).order_by(Topic.id))
+    results = dict()
+    for row in topics:
+        results[row.Topic.id] = recalc_topic(row.Topic.id)
+
+    return results
+
+
 def recalc_all_topics():
     expected = app.config.get("CHATMATCH_RECALC_SECRET", "")
     provided = request.headers.get("Authorization", "")
     if not expected or not hmac.compare_digest(provided.encode(), expected.encode()):
         return jsonify({"error": "unauthorized"}), 401
 
-    topics = db.session.execute(db.select(Topic).where(Topic.hidden.is_(False)).order_by(Topic.id))
-    results = dict()
-    for row in topics:
-        results[row.Topic.id] = recalc_topic(row.Topic.id)
-
-    return jsonify(results)
+    return jsonify(_recalc_all())
 
 
 def recalc_topic(topic_id):
@@ -1102,8 +1111,108 @@ def self_service_calendar(magic):
     )
 
 
+def _admin_dashboard():
+    """Group data for the admin dashboard: every visible topic with its future
+    slots that have at least one active (non-cancelled) match. Nicknames only —
+    emails never reach this page (spec F9)."""
+    global db
+    now = int(datetime.datetime.now().timestamp())
+    topics = db.session.execute(
+        db.select(Topic).where(Topic.hidden.is_(False)).order_by(Topic.id)
+    ).all()
+    entries = []
+    for row in topics:
+        topic = row.Topic
+        matches = db.session.execute(
+            db.select(Match, Slot)
+            .filter(Match.slot == Slot.id)
+            .filter(Slot.topic == topic.id)
+            .order_by(Slot.start_time, Match.create_time)
+        ).all()
+        slot_groups = dict()
+        for match, slot in matches:
+            if slot.start_time <= now or match.cancel_time:
+                continue
+            if slot.id not in slot_groups:
+                start = datetime.datetime.fromtimestamp(slot.start_time)
+                end = start + datetime.timedelta(seconds=slot.duration)
+                slot_groups[slot.id] = {
+                    "timeslot": "%s-%s" % (start.strftime("%d.%m.%Y %H:%M"), end.strftime("%H:%M")),
+                    "nicknames": [],
+                    "confirmed": 0,
+                }
+            user = db.session.get(User, match.user)
+            slot_groups[slot.id]["nicknames"].append(user.nickname if user else "?")
+            if match.confirmed:
+                slot_groups[slot.id]["confirmed"] += 1
+        entries.append(
+            {
+                "topic": topic,
+                "slots": [
+                    dict(group, size=len(group["nicknames"])) for group in slot_groups.values()
+                ],
+                "active_matches": sum(len(g["nicknames"]) for g in slot_groups.values()),
+            }
+        )
+    return entries
+
+
+def _admin_logged_in():
+    """True when the organizer session is active. Fails closed when no admin
+    password is configured — then /admin is simply not usable."""
+    if not (app.config.get("CHATMATCH_ADMIN_PASSWORD") or ""):
+        return False
+    # flask_session's Session object is a module global named `session`, so the
+    # Flask request session has to be reached under its import alias.
+    return bool(flask_session.get("admin"))
+
+
 def admin():
-    return render_template("admin.html")
+    global db
+    password = app.config.get("CHATMATCH_ADMIN_PASSWORD", "")
+    if not password:
+        # Fail closed: without a configured password there is no dashboard at all.
+        return render_template("admin.html", configured=False)
+    if not flask_session.get("admin"):
+        return render_template("admin.html", configured=True, logged_in=False)
+    return render_template(
+        "admin.html",
+        configured=True,
+        logged_in=True,
+        topics=_admin_dashboard(),
+    )
+
+
+def admin_login():
+    global db
+    if not app.config.get("CHATMATCH_ADMIN_PASSWORD"):
+        flash("Admin access is not configured (set CHATMATCH_ADMIN_PASSWORD).", "danger")
+        return redirect(url_for("admin"))
+    provided = request.form.get("password", "")
+    if hmac.compare_digest(provided.encode(), app.config["CHATMATCH_ADMIN_PASSWORD"].encode()):
+        flask_session["admin"] = True
+        print("✅ ADMIN LOGIN")
+        return redirect(url_for("admin"))
+    print("❎ ADMIN LOGIN FAILED")
+    flash("Wrong password.", "danger")
+    return redirect(url_for("admin"))
+
+
+def admin_logout():
+    # (POST-only; CSRFProtect rejects anything else before we get here.)
+    flask_session.pop("admin", None)
+    print("✅ ADMIN LOGOUT")
+    return redirect(url_for("admin"))
+
+
+def admin_recalc():
+    if not _admin_logged_in():
+        flash("Please log in first.", "warning")
+        return redirect(url_for("admin"))
+    results = _recalc_all()
+    db.session.commit()
+    flash("Re-matched %d topics." % len(results), "success")
+    return redirect(url_for("admin"))
 
 
 def site_webmanifest():
@@ -1162,6 +1271,7 @@ def create_app(test_config=None, debug=False):
             threshold=500, cache_dir=os.getenv("SESSION_DIR", "sessions")
         ),
         CHATMATCH_RECALC_SECRET=os.getenv("CHATMATCH_RECALC_SECRET", ""),
+        CHATMATCH_ADMIN_PASSWORD=os.getenv("CHATMATCH_ADMIN_PASSWORD", ""),
         CHATMATCH_BASE_URL=os.getenv("CHATMATCH_BASE_URL", ""),
         COMMIT_ID=os.getenv("COMMIT_ID", ""),
         COMMIT_DIRTY=os.getenv("COMMIT_DIRTY", ""),
@@ -1216,7 +1326,12 @@ def create_app(test_config=None, debug=False):
     app.add_url_rule(
         "/s/<magic>/calendar.ics", "self_service_calendar", self_service_calendar, methods=["GET"]
     )
+    # Admin routes: the dashboard is session-protected (CHATMATCH_ADMIN_PASSWORD,
+    # fail-closed); login/recalc/logout are POST-only so CSRFProtect guards them.
     app.add_url_rule("/admin", "admin", admin)
+    app.add_url_rule("/admin/login", "admin_login", admin_login, methods=["POST"])
+    app.add_url_rule("/admin/logout", "admin_logout", admin_logout, methods=["POST"])
+    app.add_url_rule("/admin/recalc", "admin_recalc", admin_recalc, methods=["POST"])
     app.add_url_rule("/site.webmanifest", "site_webmanifest", site_webmanifest)
     app.add_url_rule("/favicon.ico", "favicon", favicon)
 

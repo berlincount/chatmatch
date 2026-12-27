@@ -874,6 +874,109 @@ def test_self_service_page_has_calendar_link(client, app_ctx):
     assert "Subscribe in calendar" in body
 
 
+# ---------------------------------------------------------------------------
+# Admin dashboard (organizer view) — session login guarded by
+# CHATMATCH_ADMIN_PASSWORD (set in conftest.py before the app is created).
+# ---------------------------------------------------------------------------
+ADMIN_PASSWORD = "test-admin-password"
+
+
+def test_admin_not_configured_without_password(app, client):
+    # Fail closed: with no password configured /admin shows no dashboard at all.
+    orig = app.config["CHATMATCH_ADMIN_PASSWORD"]
+    app.config["CHATMATCH_ADMIN_PASSWORD"] = ""
+    try:
+        r = client.get("/admin")
+        assert r.status_code == 200
+        body = r.data.decode("utf-8")
+        assert "not configured" in body
+        assert 'name="password"' not in body
+    finally:
+        app.config["CHATMATCH_ADMIN_PASSWORD"] = orig
+
+
+def test_admin_login_wrong_password(client):
+    r = client.post("/admin/login", data={"password": "wrong"}, follow_redirects=False)
+    assert r.status_code == 302
+    with client.session_transaction() as sess:
+        assert not sess.get("admin")
+    body = client.get("/admin").data.decode("utf-8")
+    assert 'name="password"' in body, "wrong password must land back on the login form"
+
+
+def test_admin_login_correct_password_sets_session(client):
+    r = client.post("/admin/login", data={"password": ADMIN_PASSWORD}, follow_redirects=False)
+    assert r.status_code == 302
+    with client.session_transaction() as sess:
+        assert sess.get("admin") is True
+    body = client.get("/admin").data.decode("utf-8")
+    assert "Re-match all topics" in body
+    # Clean up so the other tests start logged out again.
+    client.post("/admin/logout")
+
+
+def test_admin_unauthenticated_does_not_leak_group_data(client, app_ctx):
+    with client.session_transaction() as sess:
+        sess.pop("admin", None)
+    topic = _new_topic("AdminLeak", min_users=3, max_users=5)
+    slot, matches = _scenario(topic.id, n_users=3)
+    _recalc_and_confirm(topic.id, slot)
+    body = client.get("/admin").data.decode("utf-8")
+    assert topic.topic not in body
+    for m in matches:
+        user = _user_for_match(m)
+        assert user.nickname not in body
+        assert user.email not in body
+
+
+def test_admin_dashboard_shows_nicknames_not_emails(client, app_ctx):
+    with client.session_transaction() as sess:
+        sess["admin"] = True
+    topic = _new_topic("AdminDash", min_users=3, max_users=5)
+    slot, matches = _scenario(topic.id, n_users=3)
+    body = client.get("/admin").data.decode("utf-8")
+    assert topic.topic in body
+    for m in matches:
+        user = _user_for_match(m)
+        assert user.nickname in body, "dashboard must list member nicknames"
+        assert user.email not in body, "emails must never appear on the admin page (F9)"
+    client.post("/admin/logout")
+
+
+def test_admin_recalc_endpoint(client, app_ctx):
+    with client.session_transaction() as sess:
+        sess["admin"] = True
+    topic = _new_topic("AdminRecalc", min_users=3, max_users=5)
+    slot, matches = _scenario(topic.id, n_users=3)
+
+    r = client.post("/admin/recalc", follow_redirects=False)
+    assert r.status_code == 302
+    cm.db.session.commit()
+
+    rows = _match_rows(slot.id)
+    assert len(rows) == 3
+    assert all(row.confirmed for row in rows), "admin recalc must confirm a >= min_users group"
+    client.post("/admin/logout")
+
+
+def test_admin_recalc_requires_session(client):
+    with client.session_transaction() as sess:
+        sess.pop("admin", None)
+    r = client.post("/admin/recalc", follow_redirects=False)
+    assert r.status_code == 302  # bounced back to the login page, no recalc ran
+
+
+def test_admin_logout_clears_access(client):
+    with client.session_transaction() as sess:
+        sess["admin"] = True
+    r = client.post("/admin/logout", follow_redirects=False)
+    assert r.status_code == 302
+    with client.session_transaction() as sess:
+        assert not sess.get("admin")
+    body = client.get("/admin").data.decode("utf-8")
+    assert 'name="password"' in body, "after logout /admin must show the login form again"
+
+
 def test_self_service_url_respects_base_url(app):
     # CHATMATCH_BASE_URL must produce an absolute link; without it, the
     # relative /s/<magic> path is the fallback (still usable on the host).
