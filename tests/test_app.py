@@ -413,6 +413,73 @@ def test_registration_creates_user_and_match(client, app_ctx):
     assert match.confirmed is False
 
 
+def _register(app_ctx, client, email_capturer, nickname):
+    """Submit the form for a future slot; returns (response, topic)."""
+    topic = _get_topic("Jealousy")
+    now = int(datetime.datetime.now().timestamp())
+    # Unique day-offset (shared counter) like _scenario(), so this test's slot
+    # never collides with other tests' slots on UNIQUE(start_time, topic).
+    start = now + next(_SCENARIO_DAY) * 86400
+    sysuser = _system_user()
+    for topic_id in (1, topic.id):
+        slot = cm.Slot()
+        slot.topic = topic_id
+        slot.start_time = start
+        slot.duration = 1800
+        slot.creator = sysuser.id
+        slot.create_time = now
+        cm.db.session.add(slot)
+    cm.db.session.commit()
+    target = (
+        cm.db.session.execute(
+            cm.db.select(cm.Slot).where(cm.Slot.topic == topic.id, cm.Slot.start_time == start)
+        )
+        .scalars()
+        .first()
+    )
+    email_capturer.clear()
+    r = client.post(
+        "/",
+        data={
+            "nickname": nickname,
+            "email": "%s@example.com" % nickname,
+            "topic": str(topic.id),
+            _slot_name_for(target): "on",
+            "submit": "Submit",
+        },
+        follow_redirects=True,
+    )
+    return r, topic
+
+
+def test_registration_flash_reports_mail_status(app_ctx, client, email_capturer):
+    r, topic = _register(app_ctx, client, email_capturer, "mail-ok")
+    assert r.status_code == 200
+    body = r.data.decode("utf-8")
+    assert "A confirmation email is on its way to you." in body
+    assert "alert-success" in body  # success category when the send worked
+    assert email_capturer and email_capturer[0][2]  # confirmation mail captured
+
+
+def test_registration_flash_warns_when_mail_fails(app_ctx, client, email_capturer, monkeypatch):
+    def _boom(recipient, subject, body, html=None):
+        raise OSError("smtp down")
+
+    monkeypatch.setattr(cm, "send_mail", _boom)
+    r, topic = _register(app_ctx, client, email_capturer, "mail-fail")
+    assert r.status_code == 200  # registration must not fail over the mail error
+    body = r.data.decode("utf-8")
+    assert "could not be sent" in body
+    assert "alert-warning" in body  # warning category when the send failed
+
+    user = (
+        cm.db.session.execute(cm.db.select(cm.User).where(cm.User.nickname == "mail-fail"))
+        .scalars()
+        .first()
+    )
+    assert user is not None  # signup data survived the mail failure
+
+
 # ---------------------------------------------------------------------------
 # Matching engine (the heart of the app)
 # ---------------------------------------------------------------------------
