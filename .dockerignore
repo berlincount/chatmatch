@@ -1,3 +1,14 @@
 *-x
 *-x.py
 .venv
+__pycache__/
+*.py[codz]
+.pytest_cache/
+.ruff_cache/
+.vscode/
+# Local runtime state: the dev SQLite database (instance/) and the Flask session
+# cache (sessions/) must never end up in a published image.
+instance/
+sessions/
+# Ad-hoc visual-check output (render-preview.py), not part of the app.
+preview-out/

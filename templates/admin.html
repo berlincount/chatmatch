@@ -1,1 +1,68 @@
-{{ list_themes() }}
+{% extends 'base.html' %}
+{% block content %}
+<h2>{{ get_config('CHATMATCH_TITLE') }} — organizer dashboard</h2>
+
+{% if not configured %}
+  <div class="alert alert-warning">
+    Admin access is not configured. Set the <code>CHATMATCH_ADMIN_PASSWORD</code> environment variable to enable the organizer view.
+  </div>
+{% elif not logged_in %}
+  <div class="card">
+    <div class="card-body">
+      <h5 class="card-title">Organizer login</h5>
+      <form method="post" action="{{ url_for('admin_login') }}">
+        {{ csrf_token() }}
+        <div class="mb-3">
+          <label for="password" class="form-label">Password</label>
+          <input type="password" class="form-control" id="password" name="password" autocomplete="current-password" required>
+        </div>
+        <button type="submit" class="btn btn-primary">Log in</button>
+      </form>
+    </div>
+  </div>
+{% else %}
+  <form method="post" action="{{ url_for('admin_recalc') }}" class="mb-3 d-inline">
+    {{ csrf_token() }}
+    <button type="submit" class="btn btn-primary">Re-match all topics</button>
+  </form>
+  <form method="post" action="{{ url_for('admin_logout') }}" class="mb-3 d-inline">
+    {{ csrf_token() }}
+    <button type="submit" class="btn btn-outline-secondary">Log out</button>
+  </form>
+
+  {% for entry in topics %}
+    <div class="card mb-3">
+      <div class="card-body">
+        <h5 class="card-title">{{ entry.topic.topic }}
+          <span class="badge bg-secondary ms-2">min {{ entry.topic.min_users }} / max {{ entry.topic.max_users }}</span>
+        </h5>
+        {% if not entry.slots %}
+          <p class="text-muted mb-0">No upcoming matches.</p>
+        {% else %}
+          <table class="table table-striped">
+            <thead>
+              <tr>
+                <th scope="col">Timeslot</th>
+                <th scope="col">Group</th>
+                <th scope="col">Confirmed</th>
+                <th scope="col">Members</th>
+              </tr>
+            </thead>
+            <tbody>
+              {% for s in entry.slots %}
+                <tr>
+                  <td>{{ s.timeslot }}</td>
+                  <td>{{ s.size }} / {{ entry.topic.max_users }}</td>
+                  <td>{{ s.confirmed }} of {{ s.size }}</td>
+                  <td>{{ s.nicknames | join(', ') }}</td>
+                </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        {% endif %}
+        <p class="mb-0"><small class="text-muted">{{ entry.active_matches }} active match{{ 'es' if entry.active_matches != 1 else '' }} in upcoming slots.</small></p>
+      </div>
+    </div>
+  {% endfor %}
+{% endif %}
+{% endblock %}

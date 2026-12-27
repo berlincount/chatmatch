@@ -64,7 +64,12 @@ jobs:
       with:
         context: .
         file: Dockerfile  # Ensure this path is correct
-        tags: ghcr.io/berlincount/chatmatch:latest
+        # `latest` floats; the sha tag pins every build so a bad deploy can be
+        # rolled back to the previous image. Tag format: <short-sha> plus the
+        # full sha for unambiguity.
+        tags: |
+          ghcr.io/berlincount/chatmatch:latest
+          ghcr.io/berlincount/chatmatch:${{ github.sha }}
         push: true
       # The Dockerfile self-detects the commit id and dirtiness from the
       # .git tree it copies in (git log / git update-index --refresh /

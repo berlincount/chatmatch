@@ -17,4 +17,5 @@ os.environ.pop("DEBUG", None)  # app.debug must be False so matches get persiste
 os.environ.pop("TESTING", None)
 os.environ["SECRET_KEY"] = "test-secret-key"
 os.environ["CHATMATCH_RECALC_SECRET"] = "test-recalc-secret"
+os.environ["CHATMATCH_ADMIN_PASSWORD"] = "test-admin-password"
 os.environ["PYTHONUTF8"] = "1"

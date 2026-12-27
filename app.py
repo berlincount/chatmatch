@@ -8,13 +8,14 @@ from flask import (
     Response,
     render_template,
     send_from_directory,
+    session as flask_session,
     url_for,
     flash,
     redirect,
     request,
     jsonify,
 )
-from markupsafe import Markup
+from markupsafe import Markup, escape
 import flask_bootstrap
 from flask_sqlalchemy import SQLAlchemy
 from flask_session import Session
@@ -48,6 +49,16 @@ from email.message import EmailMessage
 def get_config(key):
     global app
     return app.config[key]
+
+
+def _env_flag(name, default=""):
+    """Read an environment variable as a boolean flag. Unlike bool(os.getenv(...))
+    — where "0" and "false" are truthy — only the empty/unset state counts as off;
+    anything else is on."""
+    value = os.getenv(name, default)
+    if value is None:
+        return False
+    return str(value).strip().lower() not in ("", "0", "false", "no", "off")
 
 
 def get_build_identifier():
@@ -182,6 +193,20 @@ def _berlin(dt):
         return dt
 
 
+def _ics_text(value):
+    """Escape a string for use inside an .ics TEXT value (RFC 5545 §3.3.11 /
+    RFC 6325): backslash first, then the characters with special meaning."""
+    return (
+        str(value)
+        .replace("\\", "\\\\")
+        .replace(";", "\\;")
+        .replace(",", "\\,")
+        .replace("\r\n", "\\n")
+        .replace("\n", "\\n")
+        .replace('"', '\\"')
+    )
+
+
 def build_ics(topic, slot, nicknames):
     """Render a minimal VCALENDAR/VEVENT (UTF-8, Europe/Berlin) for a matched
     group. Times use the app's local (Berlin) clock; the fixed VTIMEZONE block
@@ -220,8 +245,11 @@ def build_ics(topic, slot, nicknames):
         "DTSTAMP:%sZ" % dtstamp,
         "DTSTART;TZID=%s:%s" % (tzid, start.strftime(ics_dt)),
         "DTEND;TZID=%s:%s" % (tzid, end.strftime(ics_dt)),
-        "SUMMARY:%s" % topic.topic,
-        "DESCRIPTION:%s at the assembly. Participants: %s" % (topic.topic, ", ".join(nicknames)),
+        # HTML-escaping would corrupt .ics text; only backslashes/commas/quotes/newlines
+        # need escaping there (RFC 5545 / 6325 text values).
+        "SUMMARY:%s" % _ics_text(topic.topic),
+        "DESCRIPTION:%s at the assembly. Participants: %s"
+        % (_ics_text(topic.topic), _ics_text(", ".join(nicknames))),
         "LOCATION:40C3 assembly (Relationship Geeks)",
         "STATUS:CONFIRMED",
         "END:VEVENT",
@@ -618,7 +646,7 @@ def index():
                     "Form submitted! Thanks! You will get a confirmation email. "
                     'Track, confirm, or decline your conversations any time at: <a href="%s">%s</a> '
                     "(this link is yours alone — save it!). You can also submit another form."
-                    % (ss_url, ss_url)
+                    % (escape(ss_url), escape(ss_url))
                 ),
                 "success",
             )
@@ -627,7 +655,12 @@ def index():
                 "Form submitted! Thanks! You will get a confirmation email. Feel free to submit another form!",
                 "success",
             )
-        send_topic_mail(user, topic)
+        try:
+            send_topic_mail(user, topic)
+        except Exception as e:
+            # Don't 500 the registration over a mail failure — the signup data
+            # is already committed; log it loudly instead.
+            print("❎ CONFIRMATION MAIL FAILED for %s: %r" % (user.email, e))
 
         if recalc:
             recalc_topic(topics[0].Topic.id)
@@ -637,18 +670,26 @@ def index():
     return render_template("index.html", form=form)
 
 
+def _recalc_all():
+    """Re-run the matching engine for every visible topic. Shared by the
+    secret-guarded /recalc_all_topics endpoint and the admin dashboard's
+    re-match action; returns {topic_id: recalc_topic() result}."""
+    global db
+    topics = db.session.execute(db.select(Topic).where(Topic.hidden.is_(False)).order_by(Topic.id))
+    results = dict()
+    for row in topics:
+        results[row.Topic.id] = recalc_topic(row.Topic.id)
+
+    return results
+
+
 def recalc_all_topics():
     expected = app.config.get("CHATMATCH_RECALC_SECRET", "")
     provided = request.headers.get("Authorization", "")
     if not expected or not hmac.compare_digest(provided.encode(), expected.encode()):
         return jsonify({"error": "unauthorized"}), 401
 
-    topics = db.session.execute(db.select(Topic).where(Topic.hidden.is_(False)).order_by(Topic.id))
-    results = dict()
-    for row in topics:
-        results[row.Topic.id] = recalc_topic(row.Topic.id)
-
-    return jsonify(results)
+    return jsonify(_recalc_all())
 
 
 def recalc_topic(topic_id):
@@ -831,7 +872,11 @@ def send_slot_mail(slot, topic, confirm_previous, confirm_pending):
                 print(body)
                 print("ENDMESSAGE")
             else:
-                send_mail(user.email, subject, body, body_html)
+                try:
+                    send_mail(user.email, subject, body, body_html)
+                except Exception as e:
+                    print("❎ SLOT MAIL FAILED for %s (slot %d): %r" % (user.email, slot.id, e))
+                    continue
 
                 db.session.query(Match).filter(Match.id == match.id).update(
                     {
@@ -914,6 +959,7 @@ def self_service_accept(magic):
     if not user:
         flash("This link doesn't look right (unknown magic token).", "warning")
         return redirect(url_for("index"))
+    # (The route is POST-only; CSRFProtect rejects anything else before we get here.)
     now = int(datetime.datetime.now().timestamp())
     confirmed = 0
     for entry in _user_matches(user.id):
@@ -942,6 +988,7 @@ def self_service_decline(magic):
     if not user:
         flash("This link doesn't look right (unknown magic token).", "warning")
         return redirect(url_for("index"))
+    # (The route is POST-only; CSRFProtect rejects anything else before we get here.)
     now = int(datetime.datetime.now().timestamp())
     # Mark all of the user's still-active matches as cancelled, remembering the
     # affected slots so we can evaluate each group's size afterwards.
@@ -1030,7 +1077,10 @@ def _notify_group_dissolved(topic, slot, active, now):
             print(body)
             print("ENDMESSAGE")
         else:
-            send_mail(user.email, subject, body, body_html)
+            try:
+                send_mail(user.email, subject, body, body_html)
+            except Exception as e:
+                print("❎ CANCELLATION MAIL FAILED for %s: %r" % (user.email, e))
 
 
 def self_service_calendar(magic):
@@ -1061,8 +1111,108 @@ def self_service_calendar(magic):
     )
 
 
+def _admin_dashboard():
+    """Group data for the admin dashboard: every visible topic with its future
+    slots that have at least one active (non-cancelled) match. Nicknames only —
+    emails never reach this page (spec F9)."""
+    global db
+    now = int(datetime.datetime.now().timestamp())
+    topics = db.session.execute(
+        db.select(Topic).where(Topic.hidden.is_(False)).order_by(Topic.id)
+    ).all()
+    entries = []
+    for row in topics:
+        topic = row.Topic
+        matches = db.session.execute(
+            db.select(Match, Slot)
+            .filter(Match.slot == Slot.id)
+            .filter(Slot.topic == topic.id)
+            .order_by(Slot.start_time, Match.create_time)
+        ).all()
+        slot_groups = dict()
+        for match, slot in matches:
+            if slot.start_time <= now or match.cancel_time:
+                continue
+            if slot.id not in slot_groups:
+                start = datetime.datetime.fromtimestamp(slot.start_time)
+                end = start + datetime.timedelta(seconds=slot.duration)
+                slot_groups[slot.id] = {
+                    "timeslot": "%s-%s" % (start.strftime("%d.%m.%Y %H:%M"), end.strftime("%H:%M")),
+                    "nicknames": [],
+                    "confirmed": 0,
+                }
+            user = db.session.get(User, match.user)
+            slot_groups[slot.id]["nicknames"].append(user.nickname if user else "?")
+            if match.confirmed:
+                slot_groups[slot.id]["confirmed"] += 1
+        entries.append(
+            {
+                "topic": topic,
+                "slots": [
+                    dict(group, size=len(group["nicknames"])) for group in slot_groups.values()
+                ],
+                "active_matches": sum(len(g["nicknames"]) for g in slot_groups.values()),
+            }
+        )
+    return entries
+
+
+def _admin_logged_in():
+    """True when the organizer session is active. Fails closed when no admin
+    password is configured — then /admin is simply not usable."""
+    if not (app.config.get("CHATMATCH_ADMIN_PASSWORD") or ""):
+        return False
+    # flask_session's Session object is a module global named `session`, so the
+    # Flask request session has to be reached under its import alias.
+    return bool(flask_session.get("admin"))
+
+
 def admin():
-    return render_template("admin.html")
+    global db
+    password = app.config.get("CHATMATCH_ADMIN_PASSWORD", "")
+    if not password:
+        # Fail closed: without a configured password there is no dashboard at all.
+        return render_template("admin.html", configured=False)
+    if not flask_session.get("admin"):
+        return render_template("admin.html", configured=True, logged_in=False)
+    return render_template(
+        "admin.html",
+        configured=True,
+        logged_in=True,
+        topics=_admin_dashboard(),
+    )
+
+
+def admin_login():
+    global db
+    if not app.config.get("CHATMATCH_ADMIN_PASSWORD"):
+        flash("Admin access is not configured (set CHATMATCH_ADMIN_PASSWORD).", "danger")
+        return redirect(url_for("admin"))
+    provided = request.form.get("password", "")
+    if hmac.compare_digest(provided.encode(), app.config["CHATMATCH_ADMIN_PASSWORD"].encode()):
+        flask_session["admin"] = True
+        print("✅ ADMIN LOGIN")
+        return redirect(url_for("admin"))
+    print("❎ ADMIN LOGIN FAILED")
+    flash("Wrong password.", "danger")
+    return redirect(url_for("admin"))
+
+
+def admin_logout():
+    # (POST-only; CSRFProtect rejects anything else before we get here.)
+    flask_session.pop("admin", None)
+    print("✅ ADMIN LOGOUT")
+    return redirect(url_for("admin"))
+
+
+def admin_recalc():
+    if not _admin_logged_in():
+        flash("Please log in first.", "warning")
+        return redirect(url_for("admin"))
+    results = _recalc_all()
+    db.session.commit()
+    flash("Re-matched %d topics." % len(results), "success")
+    return redirect(url_for("admin"))
 
 
 def site_webmanifest():
@@ -1110,9 +1260,9 @@ def create_app(test_config=None, debug=False):
     app = Flask(__name__, instance_relative_config=True)
     app.config.from_mapping(
         SECRET_KEY=os.getenv("SECRET_KEY", "dev"),
-        TESTING=bool(os.getenv("TESTING", os.getenv("DEBUG"))),
+        TESTING=_env_flag("TESTING", _env_flag("DEBUG")),
         SQLALCHEMY_DATABASE_URI=os.getenv("DATABASE_URI", "sqlite:///dev.sqlite3"),
-        SQLALCHEMY_ECHO=bool(os.getenv("DATABASE_ECHO", os.getenv("DEBUG"))),
+        SQLALCHEMY_ECHO=_env_flag("DATABASE_ECHO", _env_flag("DEBUG")),
         BOOTSTRAP_BOOTSWATCH_THEME=os.getenv("THEME", "pulse"),
         BOOTSTRAP_SERVE_LOCAL=True,
         SESSION_TYPE="cachelib",
@@ -1121,6 +1271,7 @@ def create_app(test_config=None, debug=False):
             threshold=500, cache_dir=os.getenv("SESSION_DIR", "sessions")
         ),
         CHATMATCH_RECALC_SECRET=os.getenv("CHATMATCH_RECALC_SECRET", ""),
+        CHATMATCH_ADMIN_PASSWORD=os.getenv("CHATMATCH_ADMIN_PASSWORD", ""),
         CHATMATCH_BASE_URL=os.getenv("CHATMATCH_BASE_URL", ""),
         COMMIT_ID=os.getenv("COMMIT_ID", ""),
         COMMIT_DIRTY=os.getenv("COMMIT_DIRTY", ""),
@@ -1134,6 +1285,13 @@ def create_app(test_config=None, debug=False):
         CHATMATCH_BACKGROUND_COLOR=os.getenv("CHATMATCH_BACKGROUND_COLOR", "#5555ff"),
         CHATMATCH_GREETING_NAME=os.getenv("CHATMATCH_GREETING_NAME", "ChatMatch"),
     )
+    # The default SECRET_KEY is a publicly known value: session cookies could be
+    # forged. Fail closed outside debug instead of shipping an insecure default.
+    if app.config["SECRET_KEY"] == "dev" and not _env_flag("DEBUG"):
+        raise RuntimeError(
+            'SECRET_KEY is unset (defaulting to the known value "dev"). Set SECRET_KEY '
+            "to a random value, or DEBUG=1 for local development."
+        )
     app.config["CHATMATCH_DESCRIPTION"] = os.getenv(
         "CHATMATCH_DESCRIPTION",
         "App to match discussion participants to topics and timeslots",
@@ -1154,22 +1312,32 @@ def create_app(test_config=None, debug=False):
     app.add_url_rule("/", "index", index, methods=["GET", "POST"])
     app.add_url_rule("/recalc_all_topics", "recalc_all_topics", recalc_all_topics)
     app.add_url_rule("/s/<magic>", "self_service", self_service, methods=["GET"])
+    # accept/decline are POST-only: the magic token is the only credential, so a
+    # state-changing GET would let any link scanner or mail-app preview that
+    # follows the bare URL confirm/decline on someone's behalf. The self-service
+    # page submits CSRF-protected POST forms; bare GET links get redirected to
+    # the status page (where the buttons live) instead of acting.
     app.add_url_rule(
-        "/s/<magic>/accept", "self_service_accept", self_service_accept, methods=["GET", "POST"]
+        "/s/<magic>/accept", "self_service_accept", self_service_accept, methods=["POST"]
     )
     app.add_url_rule(
-        "/s/<magic>/decline", "self_service_decline", self_service_decline, methods=["GET", "POST"]
+        "/s/<magic>/decline", "self_service_decline", self_service_decline, methods=["POST"]
     )
     app.add_url_rule(
         "/s/<magic>/calendar.ics", "self_service_calendar", self_service_calendar, methods=["GET"]
     )
+    # Admin routes: the dashboard is session-protected (CHATMATCH_ADMIN_PASSWORD,
+    # fail-closed); login/recalc/logout are POST-only so CSRFProtect guards them.
     app.add_url_rule("/admin", "admin", admin)
+    app.add_url_rule("/admin/login", "admin_login", admin_login, methods=["POST"])
+    app.add_url_rule("/admin/logout", "admin_logout", admin_logout, methods=["POST"])
+    app.add_url_rule("/admin/recalc", "admin_recalc", admin_recalc, methods=["POST"])
     app.add_url_rule("/site.webmanifest", "site_webmanifest", site_webmanifest)
     app.add_url_rule("/favicon.ico", "favicon", favicon)
 
     with app.app_context():
         # delete database contents
-        if bool(os.getenv("DANGER_DROP_DATABASE")):
+        if _env_flag("DANGER_DROP_DATABASE"):
             db.drop_all()
 
         # create database structures
@@ -1314,4 +1482,4 @@ def create_app(test_config=None, debug=False):
 if __name__ == "__main__":
     global app
     app = create_app()
-    app.run(debug=bool(os.getenv("DEBUG")))
+    app.run(debug=_env_flag("DEBUG"))
