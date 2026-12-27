@@ -12,11 +12,15 @@ ENV PATH="/opt/venv/bin:$PATH"
 COPY requirements.txt .
 RUN --mount=type=cache,target=/root/.cache/uv --mount=from=uv,source=/uv,target=./uv ./uv pip install -r requirements.txt
 # Run as an unprivileged user. The app writes to instance/ (SQLite) and the
-# session cache dir at runtime, so both must be owned by it; /build.env is
-# world-readable (created above as root).
+# session cache dir at runtime, so both must be owned by it. /build.env is
+# pre-created here (as root) and handed to that user: the build-identifier
+# step below runs after USER chatmatch, and a non-root process cannot create
+# files in / — writing there directly failed with "permission denied".
 RUN useradd --create-home --shell /usr/sbin/nologin chatmatch \
     && mkdir -p /app/instance /app/sessions \
-    && chown -R chatmatch:chatmatch /app
+    && chown -R chatmatch:chatmatch /app \
+    && touch /build.env \
+    && chown chatmatch:chatmatch /build.env
 USER chatmatch
 # Copy the app *and* its .git tree (not in .dockerignore) so the image can
 # self-identify. This makes a plain `docker build .` produce a stamped image
