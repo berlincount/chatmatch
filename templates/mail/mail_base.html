@@ -22,6 +22,10 @@ body {
 }
 a {
   color: var(--cm-theme-color, #ff5555);
+  /* Personal links are long unbroken tokens (/s/<magic>/calendar.ics?slot=N);
+     without breaking they force horizontal scroll on narrow mail windows. */
+  overflow-wrap: anywhere;
+  word-break: break-all;
 }
 h3 {
   color: var(--cm-theme-color, #ff5555);

@@ -1,5 +1,9 @@
 FROM ghcr.io/astral-sh/uv:0.13.16 AS uv
 FROM python:3.15-slim-bookworm
+# All meeting times are computed as naive local datetimes (datetime.now()), so
+# the process timezone must be Europe/Berlin or every displayed/emailed time —
+# and the "slot already passed" cutoff — would be shifted off Berlin wall-clock.
+ENV TZ=Europe/Berlin
 WORKDIR /app
 RUN apt-get update && apt-get install -y binutils procps git && apt-get clean
 RUN --mount=from=uv,source=/uv,target=./uv ./uv venv /opt/venv

@@ -573,11 +573,22 @@ def test_self_service_accept_confirms(client, app_ctx):
     )
     cm.db.session.commit()
 
-    r = client.get("/s/%s/accept" % magic, follow_redirects=False)
+    # accept/decline are POST-only (state changes must never ride on a GET).
+    r = client.post("/s/%s/accept" % magic, follow_redirects=False)
     assert r.status_code == 302
     row = cm.db.session.get(cm.Match, target.id)
     assert row.confirmed is True
     assert row.confirm_time is not None
+
+    # A GET to the same URL must not change state.
+    cm.db.session.query(cm.Match).filter(cm.Match.id == target.id).update(
+        {"confirmed": False, "confirm_time": None}
+    )
+    cm.db.session.commit()
+    r = client.get("/s/%s/accept" % magic, follow_redirects=False)
+    assert r.status_code in (302, 405)
+    row = cm.db.session.get(cm.Match, target.id)
+    assert row.confirmed is False
 
 
 def test_self_service_decline_dissolves_group_below_min(client, app_ctx, email_capturer):
@@ -588,7 +599,7 @@ def test_self_service_decline_dissolves_group_below_min(client, app_ctx, email_c
     leaver = _user_for_match(matches[0])
     magic = _magic_of(leaver)
 
-    r = client.get("/s/%s/decline" % magic, follow_redirects=False)
+    r = client.post("/s/%s/decline" % magic, follow_redirects=False)
     assert r.status_code == 302
 
     # The leaver is cancelled; the group dropped to 2 < min_users (3) so the
@@ -612,7 +623,7 @@ def test_self_service_decline_keeps_group_above_min(client, app_ctx, email_captu
     leaver = _user_for_match(matches[0])
     magic = _magic_of(leaver)
 
-    r = client.get("/s/%s/decline" % magic, follow_redirects=False)
+    r = client.post("/s/%s/decline" % magic, follow_redirects=False)
     assert r.status_code == 302
 
     # 4 remain, which is >= min_users, so the group survives: the leaver is
