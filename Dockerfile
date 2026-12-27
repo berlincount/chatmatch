@@ -32,23 +32,26 @@ COPY . .
 # override the detection so
 # `docker build --build-arg COMMIT_ID=... --build-arg COMMIT_DIRTY=...` still
 # works and non-git contexts can be stamped manually.
+# NEVER add `set -e` back: with it, any nonzero exit in this block (dirty tree
+# detection returning 1 before the inner if swallows it, git missing/failing)
+# aborts the whole build — that killed CI once with "exit code: 2".
 ARG COMMIT_ID=""
 ARG COMMIT_DIRTY=""
-RUN set -e; \
-    if [ -z "$COMMIT_ID" ]; then \
-        COMMIT_ID=$(git log -1 --format=%h 2>/dev/null || echo unknown); \
+# (see the warning above: no `set -e`, every value has an explicit fallback)
+RUN if [ -z "$COMMIT_ID" ]; then \
+    COMMIT_ID=$(git log -1 --format=%h 2>/dev/null || echo unknown); \
+fi; \
+if [ -z "$COMMIT_DIRTY" ]; then \
+    git update-index -q --refresh 2>/dev/null || true; \
+    if git diff-index --quiet HEAD -- --ignore-cr-line-endings 2>/dev/null; then \
+        COMMIT_DIRTY=0; \
+    else \
+        COMMIT_DIRTY=1; \
     fi; \
-    if [ -z "$COMMIT_DIRTY" ]; then \
-        git update-index -q --refresh 2>/dev/null || true; \
-        if git diff-index --quiet HEAD -- --ignore-cr-line-endings 2>/dev/null; then \
-            COMMIT_DIRTY=0; \
-        else \
-            COMMIT_DIRTY=1; \
-        fi; \
-    fi; \
-    printf 'export COMMIT_ID=%s\nexport COMMIT_DIRTY=%s\n' "$COMMIT_ID" "$COMMIT_DIRTY" > /build.env; \
-    . /build.env; \
-    echo "Build identifier: COMMIT_ID=${COMMIT_ID} COMMIT_DIRTY=${COMMIT_DIRTY}"
+fi; \
+printf 'export COMMIT_ID=%s\nexport COMMIT_DIRTY=%s\n' "$COMMIT_ID" "$COMMIT_DIRTY" > /build.env; \
+. /build.env; \
+echo "Build identifier: COMMIT_ID=${COMMIT_ID} COMMIT_DIRTY=${COMMIT_DIRTY}"
 # Defaults so `docker inspect` shows the vars; the CMD below loads the real
 # detected values from /build.env before starting the server.
 ENV COMMIT_ID="" COMMIT_DIRTY=""
