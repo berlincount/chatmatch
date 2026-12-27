@@ -10,9 +10,8 @@ As soon as at least {{ topic.min_users }} (max {{ topic.max_users }}) people hav
 If nobody signs up for the same topic & time slot you won't receive further messages.
 {% if ss_url %}
 
-You can also track, confirm, or decline your conversations any time at:
+You can also track, confirm, or decline your conversations any time via your personal link (this e-mail is yours alone — no password needed):
 {{ ss_url }}
-(That link is yours alone — no password needed.)
 {% endif %}
 {% if cal_url %}
 

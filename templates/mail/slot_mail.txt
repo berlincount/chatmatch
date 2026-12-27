@@ -12,7 +12,7 @@ You will be meeting with the following list of people at the Relationship Geeks 
 Have a lot of fun!
 {% if ss_url %}
 
-Please confirm or decline by opening your personal link (no password needed):
+Please confirm or decline on your personal page (this e-mail is yours alone — no password needed):
 {{ ss_url }}
 {% endif %}
 {% if cal_url %}

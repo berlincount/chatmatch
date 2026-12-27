@@ -636,6 +636,25 @@ def index():
 
         db.session.commit()
 
+        try:
+            send_topic_mail(user, topic)
+            mail_status = (
+                "A confirmation email is on its way to you."
+                if not app.debug
+                else "(Debug mode — emails are suppressed, none was sent.)"
+            )
+            mail_ok = True
+        except Exception as e:
+            # Don't 500 the registration over a mail failure — the signup data
+            # is already committed; log it loudly and tell the user.
+            print("❎ CONFIRMATION MAIL FAILED for %s: %r" % (user.email, e))
+            mail_ok = False
+            mail_status = (
+                "Your confirmation email could not be sent — your sign-up is saved, but you may not "
+                "receive further messages about this conversation."
+            )
+
+        flash_category = "success" if mail_ok else "warning"
         ss_url = self_service_url(user)
         if ss_url:
             # Markup(...): the flash renderer ({{ msg }}) auto-escapes, so the
@@ -643,24 +662,18 @@ def index():
             # href and text are our own url_for-built value, so it's safe to embed.
             flash(
                 Markup(
-                    "Form submitted! Thanks! You will get a confirmation email. "
+                    "Form submitted! Thanks! %s "
                     'Track, confirm, or decline your conversations any time at: <a href="%s">%s</a> '
                     "(this link is yours alone — save it!). You can also submit another form."
-                    % (escape(ss_url), escape(ss_url))
+                    % (mail_status, escape(ss_url), escape(ss_url))
                 ),
-                "success",
+                flash_category,
             )
         else:
             flash(
-                "Form submitted! Thanks! You will get a confirmation email. Feel free to submit another form!",
-                "success",
+                "Form submitted! Thanks! %s Feel free to submit another form!" % mail_status,
+                flash_category,
             )
-        try:
-            send_topic_mail(user, topic)
-        except Exception as e:
-            # Don't 500 the registration over a mail failure — the signup data
-            # is already committed; log it loudly instead.
-            print("❎ CONFIRMATION MAIL FAILED for %s: %r" % (user.email, e))
 
         if recalc:
             recalc_topic(topics[0].Topic.id)

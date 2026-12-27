@@ -3,8 +3,7 @@
 <h2>{{ get_config('CHATMATCH_TITLE') }} — your conversations</h2>
 <p>Hi <strong>{{ user.nickname }}</strong>! Here is the current status of the conversations you signed up for. Confirm the ones you'd like, or decline the ones you'd rather not attend.</p>
 <div class="alert alert-info">
-  <strong>Save this link for later:</strong>
-  <code>{{ request.url }}</code> — it's yours alone, so you can check your status, confirm/decline, and download a calendar file any time.
+  <strong>Save this page for later:</strong> it's yours alone, so you can check your status, confirm/decline, and download a calendar file any time.
   You can also point your calendar app at
   <a href="{{ url_for('self_service_calendar', magic=magic) }}">your calendar feed (.ics)</a>
   to keep your events in sync automatically.

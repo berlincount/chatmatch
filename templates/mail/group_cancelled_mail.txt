@@ -9,7 +9,7 @@ has been cancelled, because too few people are attending. If you have other avai
 If you'd like to join a different conversation, just fill in the form again — it's all self-service.
 {% if ss_url %}
 
-Your personal link (no password needed), in case your other conversations are still on:
+Your personal page (this e-mail is yours alone — no password needed), in case your other conversations are still on, is here:
 {{ ss_url }}{% endif %}
 
 Have a great 40C3!
