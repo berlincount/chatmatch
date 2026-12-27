@@ -578,8 +578,12 @@ def index():
         for row in matches:
             matchslots[row.Match.slot] = row.Match
 
-        # try to load all slots
-        slots = db.session.execute(db.select(Slot).where(Slot.topic == topic.id)).all()
+        # try to load all slots (ordered by id so a hypothetical duplicate
+        # start_time row — possible if slot names collide across different
+        # durations — resolves deterministically instead of by DB order)
+        slots = db.session.execute(
+            db.select(Slot).where(Slot.topic == topic.id).order_by(Slot.id)
+        ).all()
 
         # Do we need to recalc the Matches?
         recalc = False
